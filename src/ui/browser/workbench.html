@@ -1,0 +1,1230 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Paper Assistant — LaTeX Workbench</title>
+<link rel="stylesheet" href="/ui/workbench.css">
+<link rel="stylesheet" href="/ui/annotation.css">
+</head>
+<body>
+  <div id="workbenchToolbar">
+  <header>
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="9" fill="var(--action-bg)" />
+        <path d="M8 10v15l12-4V6z" fill="#fff" opacity=".58"/>
+        <path d="M12 7h12v17H12z" fill="#fff" />
+        <path d="M15 11h6m-6 4h6m-6 4h3" stroke="var(--action-bg)" stroke-width="1.6" stroke-linecap="round"/>
+      </svg>
+      <span>Paper <strong>Assistant</strong></span>
+    </div>
+    <select id="workspaceSelect" title="切换论文工作区"></select>
+    <button id="manageWsBtn" title="管理多篇论文与关联代码工程" data-icon="library">论文库</button>
+
+    <div class="divider"></div>
+
+    <button id="saveBtn" title="保存当前文件 (Ctrl+S)" data-icon="save">保存</button>
+    <button id="compileBtn" class="primary" title="保存并编译主稿 PDF (Ctrl+Enter)">
+      <svg class="ico" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+      <span>编译 PDF</span>
+    </button>
+    <button id="compactToolsBtn" type="button" aria-expanded="false" aria-controls="advancedBar paperTools" data-icon="sliders">工具</button>
+    <div id="advancedBar">
+    <select id="engineSelect" title="LaTeX 编译引擎">
+      <option value="xelatex" selected>XeLaTeX</option>
+      <option value="pdflatex">pdfLaTeX</option>
+      <option value="lualatex">LuaLaTeX</option>
+    </select>
+    <button id="gitVersionBtn" title="Git 论文版本时间线：保存里程碑版本、查看改动或安全回退" data-icon="history">版本</button>
+    <button id="diffBtn" title="生成红蓝修订对比 PDF（默认与前一轮 Git 版本对比，也可任选历史版本）" data-icon="diff">对比</button>
+
+    <div class="divider"></div>
+
+    <div class="spacer"></div>
+    <div class="seg-group" id="wideLayoutTools" title="自由开关、互换或开启双窗口对比">
+      <button id="toggleSidebarBtn" class="toggle-on" data-icon="sidebar" title="切换文件目录" aria-label="目录"><span>目录</span></button>
+      <button id="toggleEditorBtn" class="toggle-on" data-icon="code" title="切换源码面板" aria-label="源码"><span>源码</span></button>
+      <button id="togglePreviewBtn" class="toggle-on" data-icon="file" title="切换预览面板" aria-label="预览"><span>预览</span></button>
+      <button id="swapLayoutBtn" title="无损互换源码区与预览区左右位置" data-icon="swap" aria-label="互换"><span>互换</span></button>
+      <button id="toggleCompareBtn" title="开启第二预览窗格并排对比版本" data-icon="columns" aria-label="双窗"><span>双窗</span></button>
+      <button id="toggleAiBtn" class="toggle-on" title="展开/收起多 Agent 协作助手" data-icon="chat" aria-label="助手"><span>助手</span></button>
+    </div>
+
+    <div class="seg-group type-settings" title="调整全局与代码字体大小（点中间数字恢复默认布局与字号）">
+      <button id="fontDecBtn" title="缩小字号">A-</button>
+      <button id="fontResetBtn" title="恢复默认字号与窗格比例">15px</button>
+      <button id="fontIncBtn" title="放大字号">A+</button>
+      <button id="themeToggleBtn" title="切换深色 / 护眼浅色主题" data-icon="sun" aria-label="切换深色 / 护眼浅色主题"></button>
+    </div>
+
+    </div>
+  </header>
+
+  <div class="subbar" id="paperTools">
+    <div class="path-pill">
+      <b>论文目录</b> <span id="paperDirText">-</span>
+      <button class="link-btn" id="copyPaperDirBtn" data-icon="copy" title="复制论文目录" aria-label="复制论文目录"></button>
+      <button class="link-btn" id="openPaperDirBtn" data-icon="folderOpen" title="打开论文目录" aria-label="打开论文目录"></button>
+    </div>
+    <div class="path-pill">
+      <b>关联代码</b> <span id="codeDirText">未关联</span>
+      <button class="link-btn" id="copyCodeDirBtn" style="display:none;" data-icon="copy" title="复制代码目录" aria-label="复制代码目录"></button>
+      <button class="link-btn" id="openCodeDirBtn" style="display:none;" data-icon="folderOpen" title="打开代码目录" aria-label="打开代码目录"></button>
+    </div>
+    <div class="spacer"></div>
+    <div class="paper-actions">
+      <button type="button" id="openJournalQuickBtn" class="suite-pill" title="设置目标期刊与一键切换 LaTeX 模板" data-icon="target">目标期刊 · 未设定</button>
+      <button type="button" id="openCorpusBtn" class="suite-pill" title="检索领域论文，学习目标期刊的写作方法" data-icon="book">学术参考库</button>
+      <button type="button" id="revHighlightToggleBtn" class="suite-pill" title="一键显示或隐藏 PDF 中已修改内容的高亮颜色（比 Git 对比更省事，定稿可一键变回纯黑）" data-icon="pen">修订高亮</button>
+      <button type="button" id="openToolsBtn" class="suite-pill" title="文献核验、数据转三线表、符号与缩写一致性检查" data-icon="tools">学术工具箱</button>
+      <button type="button" id="openConfigBtn" class="suite-pill" title="配置 7 大功能对应的 Agent、模型与思考能力，以及全局修订高亮设置" data-icon="sliders">模型与配置</button>
+    </div>
+  </div>
+
+  </div>
+  <nav id="compactNav" aria-label="选择工作面板">
+    <button data-pane="sidebarPane">文件</button>
+    <button data-pane="editorPane">源码</button>
+    <button data-pane="previewPane">预览</button>
+    <button data-pane="comparePane">对比</button>
+    <button data-pane="aiPane">对话</button>
+  </nav>
+  <main id="mainSplit">
+    <aside id="sidebarPane">
+      <div class="file-toolbar">
+        <strong>文件</strong>
+        <div class="spacer"></div>
+        <button id="newFileBtn" title="新建文件" data-icon="filePlus" aria-label="新建文件"></button>
+        <button id="newFolderBtn" title="新建文件夹" data-icon="folderPlus" aria-label="新建文件夹"></button>
+        <button id="uploadFileBtn" title="上传插图或文件" data-icon="upload" aria-label="上传插图或文件"></button>
+        <button id="deleteActiveFileBtn" class="danger" title="删除当前选中文件" data-icon="trash" aria-label="删除当前选中文件"></button>
+      </div>
+      <label class="file-search"><span data-icon="search"></span><input type="search" id="treeFilter" placeholder="搜索文件或路径" aria-label="筛选全部文件与路径"/></label>
+      <div class="sidebar-scroll">
+        <div class="section-title" style="display:flex;align-items:center;justify-content:space-between;">
+          <span>论文目录</span>
+          <span style="display:inline-flex;gap:4px;">
+            <button type="button" id="expandAllDirsBtn" class="link-btn" style="font-size:11px;">展开</button>
+            <button type="button" id="collapseAllDirsBtn" class="link-btn" style="font-size:11px;">折叠</button>
+          </span>
+        </div>
+        <div id="paperTreeList"></div>
+        <div class="section-title" id="codeTreeTitle"><span>关联代码工程</span></div>
+        <div id="codeTreeList"></div>
+      </div>
+    </aside>
+
+    <section id="editorPane" class="editor-pane">
+      <div class="pane-bar">
+        <span class="source-mark" data-icon="code"></span>
+        <span id="dirtyDot" class="dirty-dot" title="有未保存的修改"></span>
+        <span id="currentFile">未选择文件</span>
+        <div class="spacer"></div>
+        <button id="compileFileBtn" class="mini-btn ghost" title="忽略固定主稿，仅编译当前 TeX 文件" data-icon="play">编译当前</button>
+        <button id="editorLocatePdfBtn" type="button" class="mini-btn ghost" title="在 PDF 中定位选区或光标所在句" data-icon="target" aria-label="定位到 PDF"></button>
+        <button id="swapFromEditorBtn" class="mini-btn ghost" title="左右互换源码与预览" data-icon="swap" aria-label="左右互换源码与预览"></button>
+        <button id="hideEditorBtn" class="mini-btn ghost" title="收起源码面板" data-icon="close" aria-label="收起源码面板"></button>
+      </div>
+      <div class="editor-wrap">
+        <div id="lineGutter" class="line-gutter" aria-hidden="true"><div>1</div></div>
+        <div id="editorMirror" class="editor-mirror" aria-hidden="true"></div>
+        <textarea id="editor" aria-label="源文件编辑器" spellcheck="false" placeholder="从左侧选择 .tex、.md 或关联代码文件开始编辑..."></textarea>
+      </div>
+      <div id="logDrawer" class="log-drawer">
+        <div id="logDrawerBar" class="log-drawer-bar" title="点击展开或收起编译输出日志">
+          <span id="logSummaryText" data-icon="terminal">编译控制台</span>
+          <span id="logToggleArrow">▴</span>
+        </div>
+        <div id="logs" class="logs">
+          <div class="log-ok">Workbench ready. Press Ctrl+Enter to compile PDF.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Primary Preview Pane -->
+    <section id="previewPane" class="preview-pane">
+      <div class="pane-bar">
+        <div class="seg-group">
+          <button id="tabPdf" class="active" data-icon="file">PDF</button>
+          <button id="tabMd" data-icon="code">Markdown</button>
+          <button id="tabImg" title="预览插图、点击全屏放大与圈选批注改图" data-icon="image">插图</button>
+        </div>
+        <div class="spacer"></div>
+        <div id="pdfSelectionModes" role="group" aria-label="PDF 选择方式" class="pdf-selection-modes">
+          <button id="pdfFreeMode" type="button" aria-pressed="false" title="拖动选择文字，双击选词，三击选段">自由<span>选择</span></button>
+          <button id="pdfSentenceMode" type="button" aria-pressed="true" title="悬停预览，单击选句，拖动或 Shift 点击连续选择，Ctrl 点击分开批注">智能<span>选句</span></button>
+        </div>
+        <button id="hidePreviewBtn" class="mini-btn ghost" title="收起预览面板" data-icon="close" aria-label="收起预览面板"></button>
+      </div>
+      <div id="pdfInteractiveView" class="interactive-pdf-viewer"></div>
+      <iframe id="pdfFrame" class="pdf-frame" title="PDF Preview"></iframe>
+      <div id="mdPreview" class="md-view"></div>
+      <div id="imgPreview" class="img-preview-pane">
+        <div id="imgCtxCard" class="fig-ctx-card" style="flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:9px 13px;">
+          <strong id="imgCtxName" style="color:var(--text);">尚未选择插图</strong>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" id="imgCopyLatexBtn" class="mini-btn ghost" data-icon="copy" title="复制 LaTeX 插图命令">复制引用</button>
+            <button type="button" id="imgOpenInAiBtn" class="mini-btn ghost" data-icon="external" title="在 Illustrator 中打开">Illustrator</button>
+            <button type="button" id="imgZoomAnnotBtn" class="mini-btn ghost" title="放大并圈选批注" data-icon="zoom">放大与批注</button>
+          </div>
+        </div>
+        <div id="imgStageBox" class="fig-stage-box" title="点击放大全屏检视并在图上圈选任意多处批注">
+          <div class="empty-hint" style="color:#64748b;">从左侧目录树展开 figures/ 点击任意图片或 .ai 矢量图即可预览，点击图片放大并圈选批注。</div>
+        </div>
+      </div>
+      <div class="preview-tools">
+        <select id="pdfSelect" title="选择预览 PDF" style="max-width:165px;"></select>
+        <select id="imgSelect" style="max-width:185px;display:none;" title="快速切换论文中的插图"></select>
+        <div class="seg-group" id="pdfZoomGroup">
+          <button id="pdfZoomOutBtn" title="缩小 (Ctrl+滚轮)">-</button>
+          <button id="pdfZoomResetBtn" title="重置缩放">100%</button>
+          <button id="pdfZoomInBtn" title="放大 (Ctrl+滚轮)">+</button>
+          <button id="pdfFitWidthBtn" title="页面适应窗格宽度" aria-label="适应宽度" data-icon="fit"></button>
+        </div>
+        <div class="spacer"></div>
+        <button id="openFigLightboxBtn" class="mini-btn primary" style="display:none;" title="全屏放大检视并在图上圈选批注改图" data-icon="zoom">放大与批注</button>
+        <button id="toggleRawPdfBtn" class="mini-btn ghost" title="切换可划词 AI 视图 / 浏览器原生 PDF 控件">原生视图</button>
+        <button id="refreshPdfBtn" class="mini-btn ghost" title="刷新预览" data-icon="refresh" aria-label="刷新预览"></button>
+        <button id="popoutPdfBtn" class="mini-btn ghost" title="在独立新窗口打开 PDF" data-icon="external" aria-label="在独立新窗口打开 PDF"></button>
+      </div>
+    </section>
+
+    <!-- Secondary Compare Pane -->
+    <section id="comparePane" class="preview-pane" style="display:none;">
+      <div class="pane-bar">
+        <span style="color:var(--accent);font-weight:700;">对比窗:</span>
+        <div class="seg-group">
+          <button id="cmpTabPdf" class="active">PDF</button>
+          <button id="cmpTabMd">Markdown</button>
+        </div>
+        <select id="cmpPdfSelect" title="选择对比 PDF" style="max-width:160px;"></select>
+        <select id="cmpMdSelect" style="max-width:160px;display:none;"></select>
+        <div class="spacer"></div>
+        <button id="cmpPickMode" class="mini-btn ghost" type="button" title="切换两栏 PDF 选择方式">智能选句</button>
+        <button id="cmpRefreshBtn" class="mini-btn ghost" data-icon="refresh" title="刷新对比预览" aria-label="刷新对比预览"></button>
+        <button id="cmpPopoutBtn" class="mini-btn ghost" title="在独立新窗口打开对比 PDF" data-icon="external" aria-label="在独立新窗口打开对比 PDF"></button>
+        <button id="closeCompareBtn" class="mini-btn ghost" title="关闭对比窗格" data-icon="close" aria-label="关闭对比窗格"></button>
+      </div>
+      <div id="cmpPdfInteractiveView" class="interactive-pdf-viewer"></div>
+      <iframe id="cmpPdfFrame" class="pdf-frame" title="Compare PDF Preview"></iframe>
+      <div id="cmpMdPreview" class="md-view"></div>
+    </section>
+
+    <!-- Collapsible & Elastic Multi-Agent AI Assistant Pane -->
+    <section id="aiPane" class="ai-pane">
+      <div class="pane-bar">
+        <div class="seg-group">
+          <button id="aiTabChat" class="active" type="button" data-icon="chat">对话</button>
+          <button id="aiTabReview" type="button" data-icon="review">审阅</button>
+          <button id="aiTabIllustrator" type="button" title="Adobe Illustrator 2026 科研矢量绘图与改图联动" data-icon="pen">插图</button>
+        </div>
+        <span id="aiStateBadge"><span class="state-dot"></span>空闲</span>
+        <div class="spacer"></div>
+        <button id="refreshAgentsBtn" class="mini-btn ghost" title="刷新 Agent 与 Orca 会话列表" data-icon="refresh" aria-label="刷新 Agent 与 Orca 会话列表"></button>
+        <button id="hideAiBtn" class="mini-btn ghost" title="收起 AI 窗口" data-icon="close" aria-label="收起 AI 窗口"></button>
+      </div>
+
+      <div class="ai-controls">
+        <div class="ai-row">
+          <label for="aiAgentSelect">Agent</label>
+          <select id="aiAgentSelect" style="flex:1;min-width:0;" title="筛选或指定要调用的 Agent"></select>
+          <button id="aiNewSessionBtn" class="mini-btn primary" style="flex-shrink:0;white-space:nowrap;" title="使用所选 Agent 新建一个绑定当前论文的对话" data-icon="plus">新会话</button>
+        </div>
+        <div class="ai-row" id="aiSessionRow">
+          <label for="aiSessionSelect">会话</label>
+          <select id="aiSessionSelect" style="flex:1;min-width:0;" title="按当前论文、工作台角色池与其他可继承对话分组展示"></select>
+        </div>
+        <div id="inlineRoleChat" class="inline-role-bar" title="新建自由对话时的默认 Agent、模型与思考强度（随时可改）"></div>
+        <div class="ai-row session-actions">
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            <button type="button" id="bindSessionBtn" class="mini-btn ghost" title="将当前选中会话绑定/解绑到本篇论文，切换论文时自动恢复" data-icon="pin">绑定论文</button>
+            <button type="button" id="compactSessionBtn" class="mini-btn ghost" title="将冗长历史提炼为精炼摘要并交接至全新省流会话" data-icon="summary">交接摘要</button>
+          </div>
+          <button type="button" id="openRoutingFromAiBtn" class="mini-btn ghost" style="color:var(--accent);" title="配置三级智能体调度与查看省流统计" data-icon="gauge">调度</button>
+        </div>
+      </div>
+
+      <!-- Mode 1: Free-form Chat View -->
+      <div id="aiChatPanel" style="flex:1;display:flex;flex-direction:column;min-height:0;">
+        <div id="aiFeed" class="ai-feed">
+          <div class="empty-hint">正在连接本机 Orca 多 Agent 运行时...</div>
+        </div>
+
+        <div class="ai-quick-bar">
+          <button class="chip-btn ai-chat-chip" data-prompt="请使用 latex-polish 润色当前打开的 LaTeX 文件，严格保留所有 \cite、\ref、\label 和数学公式不变。">润色文稿</button>
+          <button class="chip-btn" id="jumpFullReviewBtn" type="button">全文审阅</button>
+          <button class="chip-btn ai-chat-chip" data-prompt="请使用 latex-build-fix 编译当前论文，诊断任何 LaTeX 报错或警告并做最小化修复。">编译排错</button>
+          <button class="chip-btn ai-chat-chip" data-prompt="请使用 search_arxiv 检索 3 篇与当前论文主题相关的真实 arXiv 文献并给出 BibTeX 条目。">检索文献</button>
+        </div>
+
+        <div class="ai-composer">
+          <div class="ai-row compose-options">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="aiAttachCtx" checked style="margin:0;accent-color:var(--accent);" />
+              附带论文与当前文件
+            </label>
+          </div>
+          <textarea id="aiInput" placeholder="输入问题或写作指令，按 Enter 发送…"></textarea>
+          <button id="aiSendBtn" class="primary" title="发送给 Agent (Enter)" data-icon="send">发送</button>
+        </div>
+      </div>
+
+      <!-- Mode 2: Editorial Full-Paper Review -->
+      <div id="aiFullReviewPanel" class="fr-panel">
+        <div class="fr-composer">
+          <div class="fr-target">
+            <span data-icon="target">目标期刊</span>
+            <strong id="frTargetName" aria-live="polite">通用审阅</strong>
+            <button type="button" id="frTargetBtn" class="link-btn" aria-label="设置审阅目标期刊">设置期刊</button>
+          </div>
+          <div id="frTargetNotice" role="status" hidden></div>
+          <div id="inlineRoleReview" class="inline-role-bar" title="随时切换全文审阅与批注改写使用的 Agent、模型与思考强度"></div>
+          <div class="fr-presets">
+            <button type="button" class="chip-btn fr-preset" data-req="全面检查并润色学术英语地道性，消除口语化表达与语法瑕疵，保留所有公式和引用。">学术润色</button>
+            <button type="button" class="chip-btn fr-preset" data-req="从审稿人的角度检查贡献表述、读者所需的背景、论证严谨度与方法清晰度，给出具体改写建议。">论证逻辑</button>
+            <button type="button" class="chip-btn fr-preset" data-req="精简全文冗长句式，消除重复啰嗦的表述，使行文紧凑有力。">精简篇幅</button>
+            <button type="button" class="chip-btn fr-preset" data-req="检查摘要、引言与结论的前后呼应以及数学符号与正文描述的一致性。">前后一致</button>
+          </div>
+          <textarea id="frPromptInput" class="fr-prompt-ta" placeholder="输入全文审阅提示词要求...">检查学术表达、段落衔接和论证严谨性，给出可直接替换的逐句修改建议。</textarea>
+          <div class="fr-actions">
+            <select id="frScopeSelect" title="选择审阅文件范围" aria-label="审阅范围">
+              <option value="main" selected>主稿及引用章节</option>
+              <option value="all">全部 TeX 文件</option>
+            </select>
+            <select id="frReviewMode" aria-label="审阅方式" title="智能审阅优先读取临时稿件，无法核验读取回执时自动改用源码分块。同一会话后续只补充改动。">
+              <option value="auto">智能审阅</option>
+              <option value="file">仅读文件</option>
+              <option value="chunks">源码分块</option>
+            </select>
+            <button type="button" id="frStartBtn" class="primary">开始全文审阅</button>
+            <div class="fr-options">
+              <label title="勾选后使用当前聊天会话，默认使用独立审阅会话">
+                <input type="checkbox" id="frInheritSessCheck" />
+                复用当前会话
+              </label>
+              <label title="默认只补充改动。若模型遗漏了前文，可在下一次审阅、追问或迭代时重新发送所选范围内的全部正文。仅生效一次。">
+                <input type="checkbox" id="frForceFullCheck" autocomplete="off" />
+                下次重发全文
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div id="frToolbar" class="fr-toolbar" style="display:none;">
+          <span id="frStatsText" style="font-weight:600;color:var(--text-2);">待审 0 项</span>
+          <div style="display:flex;gap:5px;">
+            <button type="button" id="frSelectAllBtn" class="mini-btn">全部同意</button>
+            <button type="button" id="frSelectNoneBtn" class="mini-btn ghost">重置选择</button>
+          </div>
+        </div>
+
+        <div id="frList" class="fr-list">
+          <div class="empty-hint" style="padding:14px 8px;">
+            设定上方审阅要求后点击 <b>开始全文审阅</b>。<br/><br/>
+            你可以像主编批阅清样一样一气呵成：<br/>
+            • 点 <b>✓ 同意</b> — 提交时直接精准写入原文<br/>
+            • 点 <b>✎ 批注</b> — 写下你的不同看法，提交时集中进入下一轮迭代<br/>
+            • 底部对话框随时可向审阅 Agent <b>追问细节</b> 或下达全局新指令
+          </div>
+        </div>
+
+        <div class="fr-footer">
+          <div id="frQaBox" class="fr-qa-box"></div>
+          <div class="fr-followup-row">
+            <textarea id="frFollowupInput" placeholder="继续追问讨论（Enter），或输入全局补充要求参与下一轮迭代（Ctrl+Enter）..."></textarea>
+            <div style="display:flex;flex-direction:column;gap:5px;">
+              <button type="button" id="frAskFollowupBtn" class="mini-btn" style="flex:1;" title="向审阅 Agent 追问讨论（不重置上方卡片）">追问</button>
+              <button type="button" id="frIterGlobalBtn" class="mini-btn" style="flex:1;color:var(--accent);border-color:var(--border-strong);" title="结合此处要求推进下一轮迭代" data-icon="refresh">迭代</button>
+            </div>
+          </div>
+          <label style="font-size:12px;color:var(--text-2);display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="frHighlightCheck" style="margin:0;accent-color:var(--accent);" />
+            <span data-icon="pen">写入修改时用颜色高亮标注（方便在 PDF 回溯，顶部可一键隐藏变回纯黑终稿）</span>
+          </label>
+          <button type="button" id="frApplySelectedBtn" class="primary" style="width:100%;padding:9px 12px;" disabled>请先开始全文审阅</button>
+        </div>
+      </div>
+
+      <!-- Mode 3: Adobe Illustrator 2026 Academic Figure Studio -->
+      <div id="aiIllustratorPanel" class="il-panel">
+        <div class="il-scroll">
+          <div id="inlineRoleIllustrator" class="inline-role-bar" title="随时切换科研插图绘制与图上批注改图使用的 Agent、模型与思考强度"></div>
+          <!-- Connection & Artboard Creation Card -->
+          <div class="il-card">
+            <div class="il-card-title">
+              <span id="ilStatusText">● Adobe Illustrator 检测中...</span>
+              <div style="display:flex;gap:4px;">
+                <button type="button" id="ilConnectBtn" class="mini-btn" title="启动或连接本机 Adobe Illustrator 并读取当前画板">连接 / 刷新</button>
+                <button type="button" id="ilOrcaShotBtn" class="mini-btn ghost" title="复用 Orca Computer Use 抓取 Illustrator 实时窗口画面">窗口截图</button>
+              </div>
+            </div>
+            <div id="ilDocMetaText" style="font-size:11.5px;color:var(--muted);">新建期刊尺寸画板，或从文件目录选择插图。</div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              <input id="ilNewNameInput" value="architecture" placeholder="图名 如 framework" style="width:108px;padding:4px 7px;font-size:12px;" title="保存在 figures/ 下的文件名" />
+              <select id="ilPresetSelect" style="flex:1;min-width:125px;padding:4px 6px;font-size:12px;">
+                <option value="cvpr-double" selected>CVPR/NeurIPS 双栏 (174×92mm)</option>
+                <option value="nature-single">Nature 单栏 (88×66mm)</option>
+                <option value="nature-double">Nature 双栏 (180×105mm)</option>
+                <option value="ieee-single">IEEE 单栏 (88.9×64mm)</option>
+                <option value="ieee-double">IEEE 双栏 (181.9×105mm)</option>
+              </select>
+              <select id="ilSubpanelsSelect" style="width:86px;padding:4px 6px;font-size:12px;" title="自动预置子图角标与排版网格">
+                <option value="0" selected>单幅整图</option>
+                <option value="2">2子图 (a)(b)</option>
+                <option value="3">3子图 (a-c)</option>
+              </select>
+              <button type="button" id="ilCreateDocBtn" class="mini-btn primary" data-icon="plus">新建画板</button>
+            </div>
+          </div>
+
+          <!-- One-Click Font & Colorblind-Safe Palette Harmonizer -->
+          <div class="il-card">
+            <div class="il-card-title">
+              <span>全图字体与配色</span>
+              <button type="button" id="ilHarmonizeBtn" class="mini-btn">统一样式</button>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;">
+              <select id="ilFontSelect" style="padding:4px 7px;font-size:12px;" title="批量统一画板内全部文本框字体并限制在 7~10.5pt 期刊字号区间">
+                <option value="ArialMT" selected>Arial (Nature/IEEE 标准无衬线)</option>
+                <option value="Helvetica">Helvetica (CVPR/ICML 常用)</option>
+                <option value="TimesNewRomanPSMT">Times New Roman (公式/经典衬线)</option>
+              </select>
+              <select id="ilPaletteSelect" style="padding:4px 7px;font-size:12px;" title="批量重映射图形填充与描边为学术标准配色">
+                <option value="okabe-ito" selected>Okabe-Ito 色盲友好科研色</option>
+                <option value="nature-slate">Nature 清冷蓝灰高对比</option>
+                <option value="ieee-classic">IEEE 经典沉稳蓝紫</option>
+                <option value="none">仅统一字体（保持原色）</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Live High-DPI Artboard / Orca Window Preview -->
+          <div class="il-card">
+            <div class="il-card-title">
+              <span id="ilPreviewTitle">实时画板高清预览</span>
+              <span id="ilLastSummary" style="font-weight:400;font-size:11px;color:var(--ok);"></span>
+            </div>
+            <div id="ilPreviewStage" class="il-preview-stage">
+              <div class="empty-hint" style="color:#64748b;text-align:center;padding:14px;">
+                点击上方「+ 新建画板」或在下方输入自然语言绘图指令，<br/>Illustrator 绘制完成后将在此实时回传高清矢量渲染预览。
+              </div>
+            </div>
+          </div>
+
+          <!-- Natural Language -> ExtendScript Vector Drawing & Editing -->
+          <div class="il-card">
+            <div class="il-card-title">
+              <span>自然语言驱动 Illustrator 绘图 / 改图</span>
+              <label style="font-size:11px;font-weight:500;color:var(--muted);display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+                <input type="checkbox" id="ilAttachTexCheck" checked style="margin:0;accent-color:var(--accent);" />
+                结合当前 .tex 内容
+              </label>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:5px;">
+              <button type="button" class="chip-btn il-preset" data-p="结合当前打开的论文 .tex 内容，在画板上绘制一张排版工整的方法总体架构图（包含输入模块、核心多智能体/算法处理模块、输出模块、实心矢量连接箭头与清晰英文模块标题，分层分组便于手动微调）。">结合论文画总览架构图</button>
+              <button type="button" class="chip-btn il-preset" data-p="在画板上绘制从左到右的三阶段科研 Pipeline 流程图：(a) Data & Input、(b) Core Multi-Agent Optimization、(c) Verification & Output，采用柔和学术蓝绿杏三色与连接箭头。">三阶段 Pipeline 图</button>
+              <button type="button" class="chip-btn il-preset" data-p="检查并优化当前画板中所有文字和模块框的位置与字号，消除任何文字重叠或越界，使各模块间距均匀对称、视觉清爽美观。">自动对齐防重叠精修</button>
+            </div>
+            <label><input type="checkbox" id="ilAdvancedJsx"> 高级 JSX（具有本机执行权限，需人工审阅）</label>
+            <textarea id="ilPromptInput" class="fr-prompt-ta" style="min-height:62px;" placeholder="描述要画的模型架构图，或对当前 Illustrator 画板提出修改指令（Ctrl+Enter 生成方案，生成原生分层可编辑矢量对象）..."></textarea>
+            <button type="button" id="ilRunAiEditBtn" class="primary" style="width:100%;padding:7px 10px;">预览绘图方案</button>
+          </div>
+        </div>
+
+        <!-- One-Click Export Vector PDF + Write Back to LaTeX & Recompile -->
+        <div class="fr-footer" style="gap:6px;">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span style="font-size:11.5px;color:var(--muted);white-space:nowrap;">导出图名</span>
+            <input id="ilExportNameInput" value="architecture" style="flex:1;padding:4px 7px;font-size:12px;" title="同时导出 figures/<名称>.ai 源文件与裁剪好白边的矢量 .pdf" />
+            <label style="font-size:11.5px;color:var(--muted);display:inline-flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer;">
+              <input type="checkbox" id="ilDoubleColCheck" style="margin:0;accent-color:var(--accent);" />
+              双栏 figure*
+            </label>
+          </div>
+          <input id="ilCaptionInput" placeholder="可选图注 Caption（留空自动生成标准英文图注）..." style="width:100%;padding:5px 8px;font-size:12px;" />
+          <button type="button" id="ilExportLatexBtn" class="primary" style="width:100%;padding:8px 12px;">
+            导出矢量 PDF 至 figures/ 并回写 LaTeX 重编 ↗
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <div id="resizer0" class="resizer"></div>
+    <div id="resizer1" class="resizer"></div>
+    <div id="resizer2" class="resizer"></div>
+    <div id="resizer3" class="resizer"></div>
+  </main>
+  <footer class="status-bar">
+    <span id="status" aria-live="polite" role="status">就绪</span>
+    <span id="scopeBadge"></span>
+    <div class="spacer"></div>
+    <span id="cursorPosition" hidden></span>
+    <button id="schedulerHubBtn" type="button" class="hub-pill" title="全局任务调度 · 智能体三级路由 · Token 估算" data-icon="gauge">任务调度</button>
+  </footer>
+
+  <button id="aiFabBtn" class="ai-fab" title="展开 AI 协作窗口" data-icon="chat">AI 助手</button>
+  <div id="toastStack" aria-live="polite" role="status" class="toast-stack"></div>
+
+  <!-- Floating Batch Annotation Basket Widget -->
+  <div id="batchAnnotWidget" class="batch-annot-widget">
+    <div id="batchAnnotDrawer" class="batch-annot-drawer">
+      <div style="display:flex;align-items:center;justify-content:space-between;font-weight:700;font-size:13px;">
+        <span id="batchDrawerTitle">待统一生成建议的修改批注</span>
+        <div style="display:flex;gap:6px;">
+          <button type="button" id="batchClearAllBtn" class="mini-btn danger">清空全部</button>
+          <button type="button" id="batchDrawerCloseBtn" class="mini-btn ghost" data-icon="close" title="关闭" aria-label="关闭"></button>
+        </div>
+      </div>
+      <div id="batchAnnotList" style="display:flex;flex-direction:column;gap:7px;"></div>
+    </div>
+    <div class="batch-annot-pill">
+      <span data-icon="review" id="batchPillCount" style="font-weight:700;color:var(--text);font-size:calc(var(--ui-font) - 0.5px);">待改批注 (0 处)</span>
+      <button type="button" id="batchToggleDrawerBtn" class="mini-btn ghost">查看 / 编辑 ▴</button>
+      <button type="button" id="batchGenerateAllBtn" class="mini-btn primary" data-icon="spark">统一生成修改建议</button>
+    </div>
+  </div>
+
+  <!-- Floating selection toolbar for PDF and Markdown -->
+  <div id="selActionMenu" class="sel-action-menu" role="group" aria-label="选中文字的操作">
+    <div class="pdf-pick-range" id="pdfSelectionRange">
+      <button type="button" id="pdfExpandBefore" title="向前扩展一句 (Shift + ↑)">＋前句</button>
+      <button type="button" id="pdfTrimBefore" title="去掉最前一句" aria-label="去掉最前一句">−</button>
+      <span id="pdfPickCount" role="status"></span>
+      <button type="button" id="pdfTrimAfter" title="去掉最后一句" aria-label="去掉最后一句">−</button>
+      <button type="button" id="pdfExpandAfter" title="向后扩展一句 (Shift + ↓)">后句＋</button>
+    </div>
+    <div class="selection-actions">
+      <button id="selTranslateBtn" type="button">翻译</button>
+      <button id="selSuggestBtn" type="button" data-icon="spark" title="获取三种润色建议">润色</button>
+      <button id="selReviseBtn" type="button" title="写下修改要求或批注">修改</button>
+      <button id="selStashBtn" type="button" title="直接加入批注篮，也可以 Ctrl 点击不连续的句子">批注</button>
+      <button id="selCopyBtn" type="button" title="复制选中的文字 (Ctrl + C)">复制</button>
+      <button id="selSourceBtn" type="button" title="在 LaTeX 源稿中定位" data-icon="code">源稿</button>
+    </div>
+  </div>
+
+  <!-- Draggable Detail Popover for Translation / Multi-Option Suggestions -->
+  <div id="selDetailCard" class="sel-detail-card">
+    <div class="sel-card-header">
+      <span id="selCardTitle">AI 助手</span>
+      <span id="selCardBadge" class="fr-cat-pill"></span>
+      <div class="spacer"></div>
+      <button id="selCardCloseBtn" class="mini-btn ghost" type="button" data-icon="close" title="关闭" aria-label="关闭"></button>
+    </div>
+    <div id="inlineRoleSelection" class="inline-role-bar" style="margin:4px 12px 0 12px;"></div>
+    <div id="selCardQuote" class="sel-quote"></div>
+    <div id="selCardBody" class="sel-card-body"></div>
+    <div id="selCardFooter" class="sel-card-footer"></div>
+  </div>
+
+  <!-- Manage Papers Modal -->
+  <div id="wsModal" class="modal-backdrop">
+    <div class="modal">
+      <h3>论文工作区与关联代码管理</h3>
+      <div id="wsList" class="ws-list"></div>
+      <div id="wsFormMode" style="font-size:calc(var(--ui-font) - 1px);color:var(--accent);margin-bottom:8px;font-weight:600;"></div>
+      <input type="hidden" id="wsEditId" />
+      <div class="field">
+        <label>论文项目名称</label>
+        <input id="wsName" placeholder="例如：NeurIPS 2026 主稿" />
+      </div>
+      <div class="field">
+        <label>论文 LaTeX 目录（绝对路径）</label>
+        <input id="wsPaperDir" placeholder="例如：D:/Papers/my-paper" />
+      </div>
+      <div class="field">
+        <label>关联实验代码工程目录（可选，支持在不同文件夹下）</label>
+        <input id="wsCodeDir" placeholder="例如：D:/Projects/my-experiments" />
+      </div>
+      <div class="modal-actions">
+        <button id="wsNewBtn">清空新建</button>
+        <button id="wsCloseBtn" class="ghost">关闭</button>
+        <button id="wsSaveBtn" class="primary">保存并切换</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- New File Modal -->
+  <div id="newFileModal" class="modal-backdrop">
+    <div class="modal">
+      <h3>新建文件</h3>
+      <div class="field">
+        <label>目标位置</label>
+        <select id="newFileScope">
+          <option value="paper" selected>论文目录 (Paper)</option>
+          <option value="code">关联代码目录 (Linked Code)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>文件相对路径（自动创建多级子目录）</label>
+        <input id="newFilePath" placeholder="例如：sections/method.tex、refs.bib 或 reviews/notes.md" />
+      </div>
+      <div class="field">
+        <label>初始模板</label>
+        <select id="newFileTemplate">
+          <option value="empty" selected>空白文件</option>
+          <option value="section">LaTeX 章节模板 (\section{...})</option>
+          <option value="article">完整 LaTeX 论文骨架 (\documentclass{article})</option>
+          <option value="review">Markdown 审稿笔记模板</option>
+        </select>
+      </div>
+      <div class="modal-actions">
+        <button id="newFileCancelBtn" class="ghost">取消</button>
+        <button id="newFileCreateBtn" class="primary">创建并打开</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- New Folder Modal -->
+  <div id="newFolderModal" class="modal-backdrop">
+    <div class="modal">
+      <h3>新建文件夹</h3>
+      <div class="field">
+        <label>目标位置</label>
+        <select id="newFolderScope">
+          <option value="paper" selected>论文目录 (Paper)</option>
+          <option value="code">关联代码目录 (Linked Code)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>文件夹相对路径（支持多级目录）</label>
+        <input id="newFolderPath" placeholder="例如：sections、figures/ablation 或 experiments" />
+      </div>
+      <div class="modal-actions">
+        <button id="newFolderCancelBtn" class="ghost">取消</button>
+        <button id="newFolderCreateBtn" class="primary">创建文件夹</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Upload Files Modal -->
+  <div id="uploadModal" class="modal-backdrop">
+    <div class="modal">
+      <h3>上传文件或论文插图</h3>
+      <div class="field">
+        <label>目标位置</label>
+        <select id="uploadScope">
+          <option value="paper" selected>论文目录 (Paper)</option>
+          <option value="code">关联代码目录 (Linked Code)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>目标子文件夹（可选，留空传至根目录，或填 figures）</label>
+        <input id="uploadSubDir" placeholder="例如：figures" />
+      </div>
+      <div class="field">
+        <label>选择单个或多个文件（支持 .png, .jpg, .pdf, .eps, .bib, .tex 等）</label>
+        <input type="file" id="uploadInput" multiple />
+      </div>
+      <div class="modal-actions">
+        <button id="uploadCancelBtn" class="ghost">取消</button>
+        <button id="uploadSubmitBtn" class="primary">开始上传</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Unified Git Version Management & Latexdiff Modal -->
+  <div id="diffModal" class="modal-backdrop">
+    <div class="modal hub-modal" style="width:740px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <h3 style="margin:0;">论文版本管理</h3>
+          <div class="seg-group">
+            <button type="button" id="vcTabDiff" class="active">红蓝对比</button>
+            <button type="button" id="vcTabTimeline" data-icon="history">版本时间线</button>
+          </div>
+        </div>
+        <button type="button" id="diffCloseBtn" class="mini-btn ghost" data-icon="close" title="关闭" aria-label="关闭"></button>
+      </div>
+
+      <!-- Uninitialized Git Prompt Banner -->
+      <div id="gitInitCard" class="hub-section" style="display:none;border-color:var(--border-strong);">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+          <div>
+            <div style="font-weight:700;color:var(--text);margin-bottom:4px;">开启 Git 论文版本管理</div>
+            <div id="gitInitHintText" style="font-size:calc(var(--ui-font) - 1px);color:var(--muted);">
+              在论文目录创建独立的 Git 仓库，自动忽略 .aux 和 .log 等编译文件。保存版本后，可与任意历史版本生成红蓝对比 PDF。
+            </div>
+          </div>
+          <button type="button" id="gitInitNowBtn" class="primary" style="flex-shrink:0;">初始化 Git 版本库</button>
+        </div>
+      </div>
+
+      <!-- Panel 1: Smart Previous-Round & Historical Git Diff -->
+      <div id="vcPanelDiff" style="display:flex;flex-direction:column;gap:12px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span style="font-size:calc(var(--ui-font) - 1px);color:var(--muted);">对比数据源</span>
+          <div class="seg-group">
+            <button type="button" id="diffModeGitBtn" class="active">Git 历史版本对比 (推荐)</button>
+            <button type="button" id="diffModeFilesBtn">不同 .tex 文件互比</button>
+          </div>
+        </div>
+
+        <!-- Mode A: Git Revision Comparison -->
+        <div id="diffGitFields" class="hub-section" style="display:flex;flex-direction:column;gap:10px;">
+          <div class="git-banner">
+            <span id="gitDiffReasonText">默认与前一轮版本进行比较</span>
+            <button type="button" id="gitResetPrevRoundBtn" class="mini-btn" style="flex-shrink:0;">↺ 重置为「和前一轮比较」</button>
+          </div>
+
+          <div class="field" style="margin:0;">
+            <label>主论文 .tex 文件（自动展平 \input / \include 引用的所有子章节改动）</label>
+            <select id="gitDiffEntrySelect"></select>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <div class="field" style="margin:0;">
+              <label>基准旧版本（默认：前一轮）</label>
+              <select id="gitDiffBaseSelect"></select>
+            </div>
+            <div class="field" style="margin:0;">
+              <label>目标新版本（默认：当前最新稿）</label>
+              <select id="gitDiffTargetSelect"></select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mode B: Legacy File-to-File Comparison -->
+        <div id="diffFilesFields" class="hub-section" style="display:none;flex-direction:column;gap:10px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <div class="field" style="margin:0;">
+              <label>旧版本文件 (.tex)</label>
+              <select id="diffOldSelect"></select>
+            </div>
+            <div class="field" style="margin:0;">
+              <label>新版本文件 (.tex)</label>
+              <select id="diffNewSelect"></select>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span style="font-size:calc(var(--ui-font) - 1px);color:var(--muted);white-space:nowrap;">输出对比文件</span>
+          <input id="diffOutInput" value="paper_diff.tex" style="width:180px;" />
+          <div class="spacer"></div>
+          <button type="button" id="gitPreviewTextDiffBtn" class="ghost">预览源码文本改动</button>
+          <button type="button" id="diffRunBtn" class="primary">生成并编译红蓝对比 PDF</button>
+        </div>
+      </div>
+
+      <!-- Panel 2: Git Version Timeline, Save Milestone & Safe Rollback -->
+      <div id="vcPanelTimeline" style="display:none;flex-direction:column;gap:12px;">
+        <div class="hub-section">
+          <div class="hub-sec-head">
+            <span>保存当前修改为新版本节点</span>
+            <label style="font-size:12px;font-weight:500;color:var(--muted);display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+              <input type="checkbox" id="autoGitAiCommitCheck" checked style="margin:0;accent-color:var(--accent);" />
+              AI 写入修订时自动生成 Git 版本节点
+            </label>
+          </div>
+          <div id="gitDirtyFilesHint" style="font-size:12px;color:var(--muted);margin-bottom:8px;">正在检测工作区改动...</div>
+          <div style="display:flex;gap:8px;">
+            <input id="gitCommitMsgInput" style="flex:1;min-width:130px;" placeholder="输入本轮修改说明（例如：完成方法章节公式润色 / 回应审稿意见 R2）..." />
+            <input id="gitCommitTagInput" style="width:130px;" placeholder="可选标签 如 v2" title="可选 Git Tag 标签名（如 v2、submit-v1）" />
+            <button type="button" id="gitCommitSaveBtn" class="primary" style="flex-shrink:0;">保存新版本</button>
+          </div>
+        </div>
+
+        <div class="hub-section">
+          <div class="hub-sec-head">
+            <span id="gitHistoryHeader">历史版本时间线</span>
+            <button type="button" id="gitRefreshBtn" class="mini-btn ghost" data-icon="refresh">刷新</button>
+          </div>
+          <div id="gitTimelineList" class="git-timeline">
+            <div class="empty-hint">暂无 Git 提交记录。</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Fast Unified Source Diff Viewer -->
+      <div id="gitTextDiffWrap" style="display:none;flex-direction:column;gap:6px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--muted);">
+          <span id="gitTextDiffTitle">源码改动预览</span>
+          <button type="button" id="gitTextDiffCloseBtn" class="link-btn">收起预览</button>
+        </div>
+        <div id="gitTextDiffBox" class="git-text-diff-box"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Global Task Scheduler, Agent Tier Router & Token Telemetry Modal -->
+  <div id="schedulerModal" class="modal-backdrop">
+    <div class="modal hub-modal">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <h3 style="margin:0;" data-icon="gauge">调度与用量估算</h3>
+        <button type="button" id="schedulerCloseTopBtn" class="mini-btn ghost" data-icon="close" title="关闭" aria-label="关闭"></button>
+      </div>
+
+      <!-- 1. Token Consumption & Savings Dashboard -->
+      <div class="hub-section">
+        <div class="hub-sec-head">
+          <span>Token 按字符数估算，仅供参考，不作为账单依据</span>
+          <div style="display:flex;gap:6px;">
+            <button type="button" id="resetRolePoolBtn" class="mini-btn" title="轮换并清理后台翻译/精修/审阅角色池会话，释放上下文负担">轮换角色会话池</button>
+            <button type="button" id="resetMetricsBtn" class="mini-btn ghost">清零统计</button>
+          </div>
+        </div>
+        <div class="metric-grid">
+          <div class="metric-box">
+            <div class="metric-label">估算的输入与输出 Token</div>
+            <div class="metric-val" id="mTotalUsed">0</div>
+            <div class="metric-sub" id="mTierBreakdown">输入 0 · 输出 0</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">估算的减少量</div>
+            <div class="metric-val" id="mTotalSaved" style="color:var(--ok);">0</div>
+            <div class="metric-sub" id="mSavedBreakdown">降噪 0 · 增量去重 0 · 窗口 0</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">缓存命中（未调用模型）</div>
+            <div class="metric-val" id="mCacheHits" style="color:var(--accent);">0 次</div>
+            <div class="metric-sub" id="mPoolHealth">后台角色池 0 个活跃会话</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. 3-Tier Agent Routing Policy -->
+      <div class="hub-section">
+        <div class="hub-sec-head">
+          <span>三级智能体自动分级调度策略</span>
+          <div class="seg-group" id="routingModeSeg">
+            <button type="button" data-rmode="auto" class="active" title="翻译走极速无推理，局部改写走均衡低推理，全文审阅走深度审阅" data-icon="gauge">智能分级 (推荐)</button>
+            <button type="button" data-rmode="economy" title="所有任务优先调度最轻量低成本模型与低推理档位">极致省流</button>
+            <button type="button" data-rmode="quality" title="局部改写与全文审阅自动提升至旗舰高精度推理模型" data-icon="target">顶会高精度</button>
+          </div>
+        </div>
+        <div class="tier-grid">
+          <div class="tier-card">
+            <label>Tier 1 · Flash 极速级（翻译/词典）</label>
+            <select id="routeFlashSelect"></select>
+          </div>
+          <div class="tier-card">
+            <label>Tier 2 · Balanced 均衡级（改写/追问）</label>
+            <select id="routeBalancedSelect"></select>
+          </div>
+          <div class="tier-card">
+            <label>Tier 3 · Deep 深度级（全文审阅/迭代）</label>
+            <select id="routeDeepSelect"></select>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. Real-Time Multi-Workspace Task Queue -->
+      <div class="hub-section">
+        <div class="hub-sec-head">
+          <span id="hubQueueTitle">实时任务调度队列（跨论文后台运行 · 会话级互斥防冲突）</span>
+          <div style="display:flex;gap:6px;">
+            <button type="button" id="hubRefreshBtn" class="mini-btn ghost" data-icon="refresh">刷新</button>
+            <button type="button" id="hubClearTasksBtn" class="mini-btn ghost">清理已完成</button>
+          </div>
+        </div>
+        <div id="schedulerTaskList" class="task-queue-list">
+          <div class="empty-hint">暂无任务记录。发起翻译、改写、全文审阅或编译后将在此实时追踪。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Fullscreen Zoomable Figure Lightbox & Multi-Region Visual Annotation Studio -->
+  <div id="figLightboxModal" class="modal-backdrop" style="z-index:260;">
+    <div class="lb-shell">
+      <header class="lb-topbar">
+        <strong id="lbFigTitle">图稿批注</strong>
+        <div class="seg-group" id="lbToolSeg" aria-label="圈选工具">
+          <button type="button" data-lbtool="rect" class="active" aria-pressed="true"><svg viewBox="0 0 20 20"><rect x="2.5" y="4" width="15" height="12" rx="2"/></svg>矩形</button>
+          <button type="button" data-lbtool="ellipse" aria-pressed="false"><svg viewBox="0 0 20 20"><ellipse cx="10" cy="10" rx="8" ry="6.5"/></svg>椭圆</button>
+          <button type="button" data-lbtool="pan" aria-pressed="false"><svg viewBox="0 0 20 20"><path d="M10 2v16M2 10h16M7 5l3-3 3 3m0 10-3 3-3-3M5 7l-3 3 3 3m10 0 3-3-3-3"/></svg>移动</button>
+        </div>
+        <div class="seg-group lb-zoom">
+          <button type="button" id="lbZoomOutBtn" title="缩小">−</button>
+          <button type="button" id="lbZoomFitBtn" title="适应画布">100%</button>
+          <button type="button" id="lbZoomInBtn" title="放大">+</button>
+        </div>
+        <button type="button" id="lbOpenInAiBtn">在 Illustrator 中打开</button>
+        <button type="button" id="lbCloseBtn" title="关闭批注 (Esc)" class="ghost">×</button>
+      </header>
+      <div class="lb-body">
+        <div id="lbStageScroll" class="lb-stage-scroll">
+          <div id="lbCanvasWrap" class="lb-canvas-wrap draw-mode">
+            <img id="lbImg" alt="待修改的图稿" />
+            <svg id="lbSvgOverlay" class="lb-svg-overlay" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
+            <div id="lbPinsLayer" class="lb-pins-layer"></div>
+          </div>
+        </div>
+        <aside class="lb-side">
+          <div class="lb-side-scroll">
+            <div class="lb-label"><strong id="lbAnnotCountTitle">圈选区域</strong>
+              <button type="button" id="lbClearAnnotsBtn" class="link-btn">清空圈选</button>
+            </div>
+            <div id="lbAnnotList"></div>
+            <div class="lb-label"><label for="lbGlobalNoteInput">整体要求</label><div id="lbPinQuickChips"></div></div>
+            <textarea id="lbGlobalNoteInput" rows="3" placeholder="例如，把 #1 和 #2 的箭头改成紫色虚线"></textarea>
+          </div>
+          <div class="lb-controls">
+            <div id="lbSourceStatus" role="status" aria-live="polite"></div>
+            <button type="button" class="link-btn" id="lbReloadBtn" hidden>保留圈选并重新载入图稿</button>
+            <div class="lb-label"><label for="lbSaveMode">保存方式</label>
+              <select id="lbSaveMode" aria-describedby="lbSaveHint">
+                <option value="copy">另存副本</option>
+                <option value="backup">备份后覆盖</option>
+                <option value="overwrite">直接覆盖（不备份）</option>
+              </select>
+            </div>
+            <div id="lbSaveHint" class="lb-hint"></div>
+            <div class="lb-actions">
+              <button type="button" id="lbSubmitChatAgentBtn" title="查看方案，可预览效果，确认后再保存">先看方案</button>
+              <button type="button" id="lbSubmitIllustratorBtn" class="primary" title="按所选方式执行并保存，无需再次确认">直接修改</button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+    <dialog id="lbPlan" aria-labelledby="lbPlanTitle">
+      <h3 id="lbPlanTitle">修改方案</h3>
+      <div id="lbPlanSummary"></div>
+      <img id="lbPlanImage" alt="Illustrator 修改效果" hidden>
+      <div id="lbPlanStatus" role="status"></div>
+      <div class="lb-label"><label for="lbPlanMode">保存方式</label><select id="lbPlanMode" aria-describedby="lbPlanHint"></select></div>
+      <div id="lbPlanHint" class="lb-hint"></div>
+      <div class="lb-actions">
+        <button type="button" id="lbPlanCancel">返回批注</button>
+        <button type="button" id="lbPlanPreview">预览效果</button>
+        <button type="button" id="lbPlanApply" class="primary">确认并修改</button>
+      </div>
+    </dialog>
+  </div>
+
+  <!-- Configuration Center Modal: Target Journal, 1-Click Template Switcher & 7-Role Agent/Model/Thinking Matrix -->
+  <div id="configCenterModal" class="modal-backdrop" style="z-index:255;">
+    <div class="modal hub-modal" style="width:920px;max-width:95vw;max-height:90vh;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <h3 style="margin:0;" data-icon="sliders">配置中心</h3>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <div class="seg-group" id="cfgTabSeg">
+            <button type="button" data-cfgtab="journal" class="active" data-icon="target">目标期刊与模板</button>
+            <button type="button" data-cfgtab="models" data-icon="chat">模型与思考强度</button>
+            <button type="button" data-cfgtab="highlight" data-icon="pen">修订高亮</button>
+          </div>
+          <button type="button" id="cfgCloseBtn" class="mini-btn ghost" data-icon="close" title="关闭" aria-label="关闭"></button>
+        </div>
+      </div>
+
+      <div id="cfgPathsBanner" style="font-size:11.5px;color:var(--muted);background:var(--bg-elev);padding:7px 11px;border-radius:8px;border:1px solid var(--border);"></div>
+
+      <!-- Tab 1: Target Journal & 1-Click LaTeX Template Switcher -->
+      <div id="cfgPanelJournal" style="display:flex;flex-direction:column;gap:11px;overflow-y:auto;">
+        <div class="hub-section">
+          <div class="hub-sec-head">
+            <span>1. 选择本篇论文的目标期刊 / 顶会（自动联动写作规范、插图画板尺寸与期刊参考库）</span>
+            <button type="button" id="cfgToggleCustomJournalBtn" class="mini-btn ghost">+ 自定义新增期刊</button>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <select id="cfgJournalSelect" style="flex:1;min-width:min(100%,260px);"></select>
+            <button type="button" id="cfgBindJournalOnlyBtn" class="primary" title="保存绑定该目标期刊，不改现有模板">绑定期刊，保留模板</button>
+          </div>
+          <div id="cfgCustomJournalForm" style="display:none;margin-top:10px;padding:10px;background:var(--bg);border:1px solid var(--border);border-radius:8px;flex-direction:column;gap:8px;">
+            <div style="display:grid;grid-template-columns:1.4fr 0.9fr 0.8fr 0.7fr;gap:7px;">
+              <input id="cjNameInput" placeholder="期刊/会议全称（如 IEEE TNNLS）" />
+              <input id="cjShortInput" placeholder="简称（如 IEEE TNNLS）" />
+              <input id="cjIssnInput" placeholder="ISSN（选填，用于检索近2年文献）" />
+              <select id="cjColsSelect"><option value="2" selected>双栏</option><option value="1">单栏</option></select>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:7px;">
+              <input id="cjClassInput" value="IEEEtran" placeholder="LaTeX Class 如 IEEEtran / elsarticle" />
+              <input id="cjOptsInput" value="journal" placeholder="Class 参数 如 journal / sigconf" />
+              <input id="cjBibInput" value="IEEEtran" placeholder="BibStyle 如 IEEEtran / unsrt" />
+              <button type="button" id="cjCreateSaveBtn" class="mini-btn primary">添加入通用期刊库</button>
+            </div>
+          </div>
+          <div id="cfgJournalDetailBox" style="margin-top:9px;font-size:12.5px;line-height:1.55;color:var(--text-2);"></div>
+        </div>
+
+        <div class="hub-section">
+          <div class="hub-sec-head">
+            <span>2. 目标期刊模板与换刊预览</span>
+            <label class="mini-btn ghost" style="cursor:pointer;">
+              ↑ 导入自定义 .cls/.sty/.bst 进该刊模板库
+              <input type="file" id="cfgTplUploadInput" multiple accept=".cls,.sty,.bst,.clo,.def,.tex" style="display:none;" />
+            </label>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <span style="font-size:12px;color:var(--muted);">待迁移主 .tex 文件:</span>
+            <select id="cfgSwitchEntryTexSelect" style="min-width:165px;"></select>
+            <select id="cfgSwitchModeSelect">
+              <option value="newfile" selected>仅生成候选副本，保留原稿和配置</option>
+              <option value="activate">生成副本并改为新主稿（需要 Git）</option>
+              <option value="inplace">原地替换并保留独立备份（需要 Git）</option>
+            </select>
+            <div class="spacer"></div>
+            <button type="button" id="cfgSwitchTemplateBtn" class="primary">
+              预览换刊变更
+            </button>
+          </div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:6px;">
+            请在预览中核对作者、单位、关键词和文献。确认后试编译。默认只保存候选文件，切换或替换主稿时会同步更新期刊设置，并尝试记录 Git 版本。
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: 7-Role Agent × Model × Thinking Effort Matrix -->
+      <div id="cfgPanelModels" style="display:none;flex-direction:column;gap:10px;overflow-y:auto;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span style="font-size:12px;color:var(--muted);">一键套用预设方案：</span>
+            <button type="button" class="mini-btn ghost" id="cfgPresetEconomyBtn">极速省流预设</button>
+            <button type="button" class="mini-btn ghost" id="cfgPresetBalancedBtn">均衡生产力预设</button>
+            <button type="button" class="mini-btn ghost" id="cfgPresetQualityBtn">顶会高质预设</button>
+          </div>
+          <div class="seg-group" id="cfgModelSaveScopeSeg">
+            <button type="button" data-mscope="global" class="active">保存为助手通用默认</button>
+            <button type="button" data-mscope="paper">仅针对当前论文覆盖</button>
+          </div>
+        </div>
+        <div id="cfgRolesTable" style="display:flex;flex-direction:column;gap:7px;"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+          <button type="button" id="cfgSaveModelsBtn" class="primary" data-icon="save">保存各功能模型与思考配置</button>
+        </div>
+      </div>
+
+      <!-- Tab 3: Revision Color Highlight Settings -->
+      <div id="cfgPanelHighlight" style="display:none;flex-direction:column;gap:11px;">
+        <div class="hub-section">
+          <div class="hub-sec-head">
+            <span>修改内容颜色高亮回溯（<code>\parev</code> 显示设置）</span>
+            <span id="cfgHlCountBadge" class="fr-cat-pill">当前论文共 0 处高亮修订</span>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px;font-size:13px;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" id="cfgHlMarkNewCheck" style="accent-color:var(--accent);" />
+              <span><b>默认开启「修改处颜色高亮标注」</b>（同意写入局部建议、批量批注或全文审阅修改时自动用颜色标出）</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" id="cfgHlShowInPdfCheck" style="accent-color:var(--accent);" />
+              <span><b>在编译出的 PDF 中显示修订高亮颜色</b>（取消勾选并重编译即可秒变纯黑干净终稿，无需手动删宏！）</span>
+            </label>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <span>高亮颜色选择：</span>
+              <select id="cfgHlColorSelect" style="width:200px;">
+                <option value="RoyalBlue">🔵 学术皇家蓝 (RoyalBlue · 返修最常用)</option>
+                <option value="Crimson">🔴 醒目深红 (Crimson)</option>
+                <option value="Teal">🟢 沉稳青绿 (Teal)</option>
+                <option value="Amber">🟠 琥珀暖橙 (Amber)</option>
+              </select>
+              <button type="button" id="cfgHlApplyBtn" class="primary">保存高亮设置并重编译 PDF</button>
+            </div>
+            <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;align-items:center;justify-content:space-between;">
+              <span style="font-size:12px;color:var(--muted);">定稿提交前想彻底剥离 <code>.tex</code> 源码中的所有 <code>\parev{...}</code> 外壳（保留改后文字）：</span>
+              <button type="button" id="cfgHlStripAllBtn" class="danger">移除全部高亮标签</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Academic reference library -->
+  <div id="corpusCenterModal" class="modal-backdrop">
+    <div class="modal hub-modal">
+      <section class="corpus-head">
+        <h3 data-icon="book">学术参考库</h3>
+        <div class="seg-group" id="corpusTrackSeg" role="group" aria-label="参考库类型">
+          <button type="button" data-ctrack="domain" class="active" aria-pressed="true">领域参考库</button>
+          <button type="button" data-ctrack="journal" aria-pressed="false">目标期刊参考库</button>
+        </div>
+        <span id="corpusPathHint" data-icon="folderOpen"></span>
+        <button type="button" id="domainImportBtn" data-icon="upload" title="导入 PDF、TeX、Markdown 或纯文本文件">本地导入</button>
+        <button type="button" id="journalImportBtn" data-icon="upload" title="手动导入的文献需通过筛选才会进入自动分析" hidden>本地导入</button>
+        <input type="file" id="corpusUploadInput" multiple accept=".pdf,.tex,.md,.txt" hidden />
+        <button type="button" id="corpusCloseBtn" class="ghost" data-icon="close" title="关闭" aria-label="关闭"></button>
+      </section>
+
+      <section id="domainSearchPanel" class="hub-section corpus-search" aria-labelledby="domainHeading">
+        <div class="corpus-search-top">
+          <strong id="domainHeading">查找相关研究</strong>
+          <button type="button" id="corpusExtractDirBtn" class="link-btn" data-icon="spark" title="根据已保存的主稿提炼研究方向和检索词">从主稿提炼方向</button>
+        </div>
+        <div class="corpus-fields">
+          <label>研究主题
+            <input id="corpusCrawlQueryInput" type="search" maxlength="4000" placeholder="输入检索词，或留空从主稿提炼" />
+          </label>
+          <div class="corpus-picker">
+            <span id="domainJournalLabel">期刊范围</span>
+            <button id="domainJournalBtn" type="button" aria-haspopup="dialog" aria-controls="domainJournalPicker" aria-labelledby="domainJournalLabel domainJournalValue">
+              <span id="domainJournalValue">不限期刊</span>
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+            </button>
+          </div>
+          <label>收录篇数
+            <input type="number" id="corpusCrawlLimitInput" min="1" max="50" step="1" value="8" title="本次希望收录的文献数量" />
+          </label>
+          <label>最大篇数
+            <input type="number" id="corpusCrawlMaxInput" min="1" max="200" step="1" value="50" title="本论文每次检索允许收录的上限" />
+          </label>
+          <button type="button" id="corpusCrawlBtn" class="primary" data-icon="search">检索并收录</button>
+        </div>
+        <div id="corpusDirectionBar" hidden></div>
+        <small id="domainJournalHint"></small>
+      </section>
+
+      <dialog id="domainJournalPicker" aria-labelledby="domainPickerTitle" closedby="any">
+        <div class="corpus-search-top">
+          <strong id="domainPickerTitle">选择期刊与会议</strong>
+          <button type="button" class="link-btn" id="domainJournalClearBtn">清空选择</button>
+        </div>
+        <input id="domainJournalSearch" type="search" placeholder="搜索刊名、简称或 ISSN" aria-label="搜索期刊与会议" autofocus />
+        <div id="domainJournalOptions"></div>
+        <div class="corpus-search-top">
+          <span id="domainSelectedCount" aria-live="polite"></span>
+          <button type="button" class="primary" id="domainJournalDoneBtn">完成</button>
+        </div>
+      </dialog>
+
+      <section id="journalStudyPanel" class="hub-section corpus-search" hidden aria-labelledby="journalTargetLabel">
+        <div class="corpus-search-top">
+          <strong id="journalTargetLabel"></strong>
+          <button type="button" id="journalChooseBtn" class="link-btn" data-icon="target">设置目标期刊</button>
+        </div>
+        <div class="corpus-fields">
+          <label>研究大方向
+            <input id="journalFieldInput" type="text" maxlength="120" placeholder="留空从主稿识别，如医学影像" autocomplete="off" />
+          </label>
+          <label>文章类型
+            <select id="journalArticleType">
+              <option value="">从主稿识别</option>
+              <option value="research">原创研究</option>
+              <option value="review">综述或荟萃分析</option>
+              <option value="methods">方法论文</option>
+              <option value="case-report">病例报告</option>
+            </select>
+          </label>
+          <label>最近几年
+            <input type="number" id="journalYearsInput" min="1" max="100" step="1" value="2" title="按发表日期向前滚动计算，支持 1 至 100 年" />
+          </label>
+          <label>最多篇数
+            <input type="number" id="journalLimitInput" min="1" max="50" step="1" value="8" />
+          </label>
+          <button type="button" id="journalStudyBtn" data-icon="spark" class="primary" aria-describedby="journalPrivacy">自动采集并分析</button>
+        </div>
+        <small id="journalPrivacy">模型从主稿节选识别方向与类型，手动指定两项可跳过。跨子方向分析最多 8 篇同类型论文的摘要或正文节选。</small>
+        <div class="journal-options">
+          <label class="journal-toggle" title="按当前论文保存。关闭后不引用样本指南，审阅仍按目标期刊进行。"><input id="journalStyleToggle" type="checkbox" role="switch" aria-describedby="journalStyleState" />润色与改稿时使用写作指南</label>
+          <small id="journalStyleState" role="status"></small>
+          <details id="journalManualSearch">
+            <summary>手动补充文献</summary>
+            <div>
+              <input id="journalManualQuery" maxlength="4000" type="search" aria-label="目标期刊内检索" placeholder="指定题名或检索词" autocomplete="off" />
+              <button type="button" id="journalManualCollectBtn" data-icon="search">检索收录</button>
+            </div>
+            <small>按上方年份和篇数检索本刊，或点「本地导入」添加文件。补充文献可用于精读和引用，再次自动采集时通过筛选才会进入写作样本。</small>
+          </details>
+        </div>
+        <div id="journalStudyStatus" role="status" aria-live="polite"></div>
+      </section>
+
+      <div class="corpus-filters">
+        <div id="corpusSourceFilterSeg" role="group" aria-label="筛选文献">
+          <button type="button" data-csrc="all" class="active">全部文献</button>
+          <button type="button" data-csrc="study" hidden>写作样本</button>
+          <button type="button" data-csrc="fulltext">已获全文</button>
+          <button type="button" data-csrc="missing_ft" id="corpusFilterMissingBtn">待补全文</button>
+          <button type="button" data-csrc="uploaded">本地导入</button>
+          <button type="button" data-csrc="crawled">在线收录</button>
+        </div>
+        <button type="button" id="corpusDistillBtn" data-icon="spark">分析已有文献</button>
+      </div>
+
+      <!-- Master-Detail Split Workspace: Left Card Grid + Right Paper Overview Inspector -->
+      <div class="corpus-workspace">
+        <div class="corpus-left-col">
+          <div id="corpusDistilledBox" class="hub-section" style="display:none;"></div>
+          <div id="corpusMissingBanner" hidden></div>
+          <div id="corpusItemsList" class="corpus-cards-grid"></div>
+        </div>
+
+        <!-- Right-Hand Paper Overview Drawer (What it did / How it did it / Key Results / Takeaways) -->
+        <aside id="corpusDetailDrawer" class="corpus-detail-drawer">
+          <div style="padding:10px 12px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--panel);">
+            <strong style="font-size:12.5px;color:var(--text);">文献卡片精读概览</strong>
+            <button type="button" id="corpusDetailCloseBtn" class="mini-btn ghost" data-icon="close">收起</button>
+          </div>
+          <div id="corpusDetailBody" style="flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:10px;"></div>
+        </aside>
+      </div>
+      <input type="file" id="corpusAttachSinglePdfInput" accept=".pdf" style="display:none;" />
+    </div>
+  </div>
+
+  <!-- Academic Auxiliary Toolbox Modal (#3 Bib Verifier, #4 CSV->Booktabs Table, #6 Notation & Acronym Guard) -->
+  <div id="academicToolsModal" class="modal-backdrop" style="z-index:255;">
+    <div class="modal hub-modal" style="width:900px;max-width:95vw;max-height:90vh;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <h3 style="margin:0;" data-icon="tools">学术工具箱</h3>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <div class="seg-group" id="toolsTabSeg">
+            <button type="button" data-ttab="bib" class="active" data-icon="book">文献核验</button>
+            <button type="button" data-ttab="table" data-icon="columns">数据转三线表</button>
+            <button type="button" data-ttab="notation" data-icon="review">缩写与符号</button>
+          </div>
+          <button type="button" id="toolsCloseBtn" class="mini-btn ghost" data-icon="close" title="关闭" aria-label="关闭"></button>
+        </div>
+      </div>
+
+      <!-- Tool 1: BibTeX Reference Verifier -->
+      <div id="toolPanelBib" style="display:flex;flex-direction:column;gap:10px;overflow-y:auto;">
+        <div style="display:flex;gap:8px;align-items:center;">
+          <span style="font-size:12.5px;color:var(--muted);">选择 .bib 文件：</span>
+          <select id="toolBibSelect" style="flex:1;min-width:125px;"></select>
+          <button type="button" id="toolBibRunBtn" class="primary" data-icon="search">核验真伪与出版状态</button>
+        </div>
+        <div id="toolBibResultBox" style="display:flex;flex-direction:column;gap:8px;">
+          <div class="empty-hint">查询公开学术库，逐条展示标识符、作者与题名的匹配依据。未检索到记录时请人工核实。正式发表版本经你确认后才会写入。</div>
+        </div>
+      </div>
+
+      <!-- Tool 2: CSV / JSON -> Booktabs LaTeX Table Generator -->
+      <div id="toolPanelTable" style="display:none;flex-direction:column;gap:10px;overflow-y:auto;">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <select id="toolTabularFileSelect" style="flex:1;min-width:220px;"></select>
+          <input id="toolTableCaptionInput" placeholder="表题 Caption（可选）" style="flex:1;min-width:180px;" />
+          <input id="toolTableLabelInput" value="tab:comparison" placeholder="Label" style="width:130px;" />
+          <label style="font-size:12px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+            <input type="checkbox" id="toolTableBoldBestCheck" checked style="accent-color:var(--accent);" />
+            最优加粗/次优下划线
+          </label>
+          <button type="button" id="toolTableGenBtn" class="primary">生成三线表 LaTeX</button>
+        </div>
+        <textarea id="toolTableRawInput" rows="5" placeholder="也可直接在此粘贴 CSV / TSV / Markdown 表格或 JSON 实验结果（例如：Method,AUC,F1,HD95↓）..." style="font-family:var(--mono);font-size:12px;"></textarea>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <label>小数位 <input id="tableDecimals" type="number" min="0" max="20" placeholder="保留原值" style="width:100px"></label>
+          <span>生成后可调整每列的排名方向，再次生成以更新结果。</span>
+        </div>
+        <div id="tableDirections"></div>
+        <div id="tableWarnings" role="status"></div>
+        <details id="tablePreview"><summary>查看源数据</summary><table></table></details>
+        <textarea id="toolTableLatexOutput" rows="8" placeholder="生成的 booktabs 规范 LaTeX 表格代码将显示在此..." style="font-family:var(--mono);font-size:12px;"></textarea>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" id="toolTableCopyBtn">复制 LaTeX 表格代码</button>
+          <button type="button" id="toolTableInsertBtn" class="primary">插入到当前打开的编辑器光标处</button>
+        </div>
+      </div>
+
+      <!-- Tool 3: Notation & Acronym Consistency Guard -->
+      <div id="toolPanelNotation" style="display:none;flex-direction:column;gap:10px;overflow-y:auto;">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+          <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="toolNotationAiMathCheck" style="accent-color:var(--accent);" />
+            <span>同时调用 AI 深度检查跨章节数学公式符号冲突（如同一字母一符多义、未定义符号）</span>
+          </label>
+          <button type="button" id="toolNotationRunBtn" class="primary" data-icon="search">扫描全文缩写、期刊引用规范与符号</button>
+        </div>
+        <div id="toolNotationResultBox" style="display:flex;flex-direction:column;gap:8px;">
+          <div class="empty-hint">自动扫描英文缩写首次出现漏定义/重复定义、目标期刊图表缩写违规（如 IEEE 句中误写 Figure 1）及数学符号冲突。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script type="module" src="/ui/workbench.js"></script>
+</body>
+</html>

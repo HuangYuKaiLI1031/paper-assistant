@@ -1,0 +1,40 @@
+# OS generated files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Editors & IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Logs & temporary files
+*.log
+tmp/
+temp/
+config/paper-bindings.json
+
+# Node.js / TypeScript
+node_modules/
+dist/
+*.tsbuildinfo
+
+# LaTeX build artifacts
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.out
+*.run.xml
+*.synctex.gz
+*.toc
+

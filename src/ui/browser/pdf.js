@@ -1,0 +1,253 @@
+// --- Interactive PDF Viewer ---
+const pdfLayoutMap = Object.create(null);
+const pdfObservers = new WeakMap();
+const pdfRequests = new WeakMap();
+const pdfResizeObserver = new ResizeObserver((entries) => {
+  for (const entry of entries) {
+    const card = entry.target;
+    const baseW = Number(card.dataset.baseWidth) || 612;
+    const renderedW = entry.contentRect.width;
+    if (renderedW > 0) {
+      card.style.setProperty("--pdf-scale", (renderedW / baseW).toFixed(4));
+    }
+  }
+});
+
+function setPreviewMode(mode) {
+  state.previewMode = mode;
+  $("tabPdf").classList.toggle("active", mode === "pdf");
+  $("tabMd").classList.toggle("active", mode === "md");
+  $("tabImg").classList.toggle("active", mode === "img");
+  const showInteractive = mode === "pdf" && !state.rawPdfMode;
+  const showRaw = mode === "pdf" && state.rawPdfMode;
+  $("pdfSelectionModes").hidden = !showInteractive;
+  if (!showInteractive) resetPdfSelection($("pdfInteractiveView"));
+  $("pdfInteractiveView").style.display = showInteractive ? "flex" : "none";
+  $("pdfFrame").style.display = showRaw ? "block" : "none";
+  $("mdPreview").style.display = mode === "md" ? "block" : "none";
+  $("imgPreview").style.display = mode === "img" ? "flex" : "none";
+
+  const pdfCtrlDisplay = mode === "pdf" ? "inline-flex" : "none";
+  $("pdfSelect").style.display = mode === "pdf" ? "inline-block" : "none";
+  $("imgSelect").style.display = mode === "img" ? "inline-block" : "none";
+  $("openFigLightboxBtn").style.display = mode === "img" ? "inline-flex" : "none";
+  $("pdfZoomGroup").style.display = showInteractive ? "inline-flex" : "none";
+  $("toggleRawPdfBtn").style.display = pdfCtrlDisplay;
+  $("toggleRawPdfBtn").classList.toggle("toggle-on", state.rawPdfMode);
+  $("refreshPdfBtn").style.display = pdfCtrlDisplay;
+  $("popoutPdfBtn").style.display = pdfCtrlDisplay;
+  if (mode === "md") {
+    $("mdPreview").innerHTML = renderMarkdown($("editor").value);
+  } else if (mode === "img" && !state.activeImage) {
+    const figCandidates = getPreviewableFigureFiles();
+    if (figCandidates.length) openFigurePreview(figCandidates[0], "paper", false);
+  }
+}
+
+function detachPdfViewer(box) {
+  resetPdfSelection(box);
+  viewerIndexes.delete(box);
+  box.classList.remove("pdf-pick-ready");
+  pdfRequests.delete(box);
+  pdfObservers.get(box)?.disconnect();
+  pdfObservers.delete(box);
+  box.querySelectorAll(".pdf-page-card").forEach((c) => pdfResizeObserver.unobserve(c));
+  box.dataset.loadedPdf = "";
+  box.replaceChildren();
+}
+
+async function renderInteractivePdfInto(containerId, relPath, forceReload = false) {
+  const box = $(containerId);
+  if (relPath && !forceReload && box.dataset.loadedPdf === relPath && pdfLayoutMap[relPath]) {
+    applyZoomToContainer(box);
+    return;
+  }
+  detachPdfViewer(box);
+  if (!relPath) {
+    box.innerHTML = '<div class="empty-hint">暂无 PDF 文件，点击顶部「编译 PDF」生成。</div>';
+    return;
+  }
+  const request = Symbol();
+  pdfRequests.set(box, request);
+  box.innerHTML =
+    '<div style="width:88%;max-width:680px;padding:28px;background:var(--panel);border-radius:10px;border:1px solid var(--border);margin-top:20px;">' +
+    '<div class="skeleton-bar" style="width:45%;height:18px;"></div>' +
+    '<div class="skeleton-bar" style="width:85%;"></div>' +
+    '<div class="skeleton-bar" style="width:72%;"></div>' +
+    "</div>";
+  try {
+    const res = await fetch("/api/pdf/layout?path=" + encodeURIComponent(relPath) + "&t=" + Date.now());
+    if (!res.ok) throw new Error("PDF 页面解析失败");
+    const docLayout = await res.json();
+    if (pdfRequests.get(box) !== request) return;
+    pdfLayoutMap[relPath] = docLayout;
+    for (const old of Object.keys(pdfLayoutMap))
+      if (![state.activePdf, state.cmpPdf, relPath].includes(old)) delete pdfLayoutMap[old];
+    const draw = new WeakMap();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const layer = entry.target.querySelector(".pdf-text-layer");
+          if (entry.isIntersecting) {
+            if (layer && !layer.childElementCount) draw.get(entry.target)?.();
+          } else if (layer && !layer.contains(window.getSelection()?.anchorNode)) layer.replaceChildren();
+        }
+      },
+      { root: box, rootMargin: "100% 0px" },
+    );
+    pdfObservers.set(box, observer);
+    box.dataset.loadedPdf = relPath;
+    attachPdfIndex(box, docLayout);
+    box.innerHTML = "";
+
+    for (const p of docLayout.pages || []) {
+      const card = document.createElement("div");
+      card.className = "pdf-page-card";
+      card.dataset.page = String(p.page);
+      card.dataset.baseWidth = String(p.width);
+      card.style.aspectRatio = p.width + " / " + p.height;
+      card.style.width = Math.round(94 * state.pdfZoom) + "%";
+
+      const img = document.createElement("img");
+      img.className = "pdf-page-img";
+      img.loading = "lazy";
+      img.draggable = false;
+      img.alt = "Page " + p.page;
+      img.src = assetUrl(
+        "/api/pdf/page-image?path=" +
+          encodeURIComponent(relPath) +
+          "&page=" +
+          p.page +
+          "&k=" +
+          encodeURIComponent(docLayout.cacheKey),
+      );
+
+      const textLayer = document.createElement("div");
+      textLayer.className = "pdf-text-layer";
+      textLayer.dataset.page = String(p.page);
+      textLayer.dataset.pdf = relPath;
+
+      img.onerror = () => {
+        img.alt = "此页未载入，PDF 可能已更新，请刷新";
+      };
+      draw.set(card, () => {
+        const frag = document.createDocumentFragment();
+        for (const w of p.words || []) {
+          const span = document.createElement("span");
+          span.className = "pdf-word";
+          span.style.left = ((w.x / p.width) * 100).toFixed(3) + "%";
+          span.style.top = ((w.y / p.height) * 100).toFixed(3) + "%";
+          span.style.width = ((w.w / p.width) * 100).toFixed(3) + "%";
+          span.style.height = ((w.h / p.height) * 100).toFixed(3) + "%";
+          span.style.setProperty("--wh", String(w.h));
+          span.textContent = w.t + (w.eol ? "\n" : w.join ? "" : " ");
+          frag.appendChild(span);
+        }
+        textLayer.appendChild(frag);
+      });
+
+      const annotLayer = document.createElement("div");
+      annotLayer.className = "pdf-annot-layer";
+      annotLayer.dataset.page = String(p.page);
+      annotLayer.dataset.pdf = relPath;
+
+      const badge = document.createElement("div");
+      badge.className = "pdf-page-badge";
+      badge.textContent = p.page + " / " + docLayout.pageCount;
+
+      card.appendChild(img);
+      card.appendChild(annotLayer);
+      card.appendChild(textLayer);
+      card.appendChild(badge);
+      box.appendChild(card);
+      pdfResizeObserver.observe(card);
+      observer.observe(card);
+    }
+    renderPdfAnnotationHighlights();
+  } catch (err) {
+    if (pdfRequests.get(box) !== request) return;
+    detachPdfViewer(box);
+    box.innerHTML =
+      '<div class="empty-hint" style="color:var(--err);">加载交互式 PDF 失败：' +
+      escapeHtml(String(err)) +
+      "</div>";
+  }
+}
+
+function applyZoomToContainer(box) {
+  const pct = Math.round(94 * state.pdfZoom) + "%";
+  $("pdfZoomResetBtn").textContent = Math.round(state.pdfZoom * 100) + "%";
+  box.querySelectorAll(".pdf-page-card").forEach((c) => {
+    c.style.width = pct;
+  });
+}
+
+// Smooth Ctrl + Mouse Wheel PDF Zoom
+["pdfInteractiveView", "cmpPdfInteractiveView"].forEach((id) => {
+  $(id).addEventListener(
+    "wheel",
+    (e) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 0.08 : -0.08;
+        state.pdfZoom = Math.max(0.55, Math.min(2.2, Number((state.pdfZoom + delta).toFixed(2))));
+        applyZoomToContainer($("pdfInteractiveView"));
+        applyZoomToContainer($("cmpPdfInteractiveView"));
+      }
+    },
+    { passive: false },
+  );
+});
+
+async function setCompareMode(mode) {
+  state.cmpMode = mode;
+  $("cmpPickMode").hidden = mode !== "pdf";
+  if (mode !== "pdf") resetPdfSelection($("cmpPdfInteractiveView"));
+  $("cmpTabPdf").classList.toggle("active", mode === "pdf");
+  $("cmpTabMd").classList.toggle("active", mode === "md");
+  $("cmpPdfInteractiveView").style.display = mode === "pdf" ? "flex" : "none";
+  $("cmpPdfFrame").style.display = "none";
+  $("cmpMdPreview").style.display = mode === "md" ? "block" : "none";
+  $("cmpPdfSelect").style.display = mode === "pdf" ? "inline-block" : "none";
+  $("cmpMdSelect").style.display = mode === "md" ? "inline-block" : "none";
+  $("cmpPopoutBtn").style.display = mode === "pdf" ? "inline-flex" : "none";
+
+  if (mode === "pdf") {
+    if (!state.cmpPdf && state.pdfFiles.length) {
+      const second = state.pdfFiles.find((f) => f !== state.activePdf) || state.pdfFiles[0];
+      openComparePdf(second);
+    } else if (state.cmpPdf) {
+      await renderInteractivePdfInto("cmpPdfInteractiveView", state.cmpPdf, false);
+    }
+  } else {
+    if (!state.cmpMd && state.mdFiles.length) state.cmpMd = state.mdFiles[0];
+    if (state.cmpMd) await loadCompareMarkdown(state.cmpMd);
+    else $("cmpMdPreview").innerHTML = "<p style='color:var(--muted);'>当前目录下没有 Markdown 文件。</p>";
+  }
+}
+
+function openComparePdf(relPath) {
+  if (!relPath) return;
+  state.cmpPdf = relPath;
+  renderInteractivePdfInto("cmpPdfInteractiveView", relPath, true);
+  renderLists();
+}
+
+async function loadCompareMarkdown(relPath) {
+  if (!relPath) return;
+  state.cmpMd = relPath;
+  const res = await fetch("/api/file?scope=paper&path=" + encodeURIComponent(relPath));
+  if (!res.ok) return;
+  const data = await res.json();
+  $("cmpMdPreview").innerHTML = renderMarkdown(data.content || "");
+  renderLists();
+}
+
+function popoutPdf(relPath) {
+  if (!relPath) return;
+  window.open(
+    assetUrl("/pdf/" + relPath.split("/").map(encodeURIComponent).join("/") + "?t=" + Date.now()),
+    "_blank",
+    "noopener,width=980,height=1100",
+  );
+}

@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "taskRoles": {
+    "translate": {
+      "agent": "auto",
+      "model": "auto",
+      "modelLabel": "自动匹配快速模型",
+      "effort": "off"
+    },
+    "suggest": {
+      "agent": "auto",
+      "model": "auto",
+      "modelLabel": "自动匹配中档均衡模型",
+      "effort": "low"
+    },
+    "batch_annotate": {
+      "agent": "auto",
+      "model": "auto",
+      "modelLabel": "自动匹配均衡推理模型",
+      "effort": "medium"
+    },
+    "full_review": {
+      "agent": "auto",
+      "model": "auto",
+      "modelLabel": "自动匹配深度审阅模型",
+      "effort": "high"
+    },
+    "illustrator": {
+      "agent": "auto",
+      "model": "auto",
+      "modelLabel": "自动匹配代码/空间推理模型",
+      "effort": "medium"
+    },
+    "corpus_analysis": {
+      "agent": "auto",
+      "model": "auto",
+      "modelLabel": "自动匹配快速模型",
+      "effort": "low"
+    },
+    "chat": {
+      "agent": "auto",
+      "model": "auto",
+      "modelLabel": "跟随当前对话会话",
+      "effort": "auto"
+    }
+  },
+  "defaultRevisionHighlight": {
+    "enabledInPdf": true,
+    "markNewEdits": false,
+    "color": "RoyalBlue"
+  },
+  "updatedAt": 0
+}
