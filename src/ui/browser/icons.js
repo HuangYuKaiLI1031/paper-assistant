@@ -41,6 +41,8 @@
     summary: "M4 5h16M4 10h10M4 15h6m4 3h7m-3-3 3 3-3 3",
     send: "M3 3l19 9-19 9 3-9zM6 12h8",
     spark: "M10 4Q10 12 2 13q8 1 8 9 1-8 9-9-8-1-9-9zM19 2v6M16 5h6",
+    expand: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5M4 4l6 6M20 4l-6 6M4 20l6-6M20 20l-6-6",
+    eye: "M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7-10-7-10-7zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
   };
   const icons = document.createElement("style");
   icons.textContent = Object.entries(paths)

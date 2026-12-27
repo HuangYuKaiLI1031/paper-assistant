@@ -2,7 +2,15 @@ import { readFileSync, statSync } from "node:fs";
 import { z } from "zod";
 import { AppError, resolveUnder, versionOf } from "../lib/files.js";
 import { loadPaperProjectConfig } from "./configManager.js";
-import { dependencyGraph, entryFor, isManuscript, scanTree, recordedInputs } from "./paperTree.js";
+import {
+  dependencyGraph,
+  entryFor,
+  isManuscript,
+  scanTree,
+  recordedInputs,
+  redactTexComments,
+} from "./paperTree.js";
+import { analyzeFactChanges } from "./suggestionAlignment.js";
 
 export interface ReviewDoc {
   file: string;
@@ -20,12 +28,19 @@ export interface Coverage {
 export interface Fragment extends Coverage {
   text: string;
 }
-export function loadReviewDocuments(root: string, scope: string, requested: string) {
+export function loadReviewDocuments(
+  root: string,
+  scope: string,
+  requested: string,
+  options?: { includeComments?: boolean; includeExcluded?: boolean },
+) {
   if (!["all", "main"].includes(scope)) throw new AppError(400, "审阅范围无效");
+  const stripComments = options?.includeComments !== true;
+  const respectIncludeOnly = options?.includeExcluded !== true;
   const tree = scope === "all" ? scanTree(root) : null;
   const files = tree ? tree.files.filter(isManuscript) : [];
   if (tree && !files.length) throw new AppError(400, "没有可审阅的 TeX 文件");
-  const cache = new Map<string, { content: string; version: string }>();
+  const cache = new Map<string, { rawContent: string; version: string }>();
   let size = 0;
   function read(abs: string) {
     const known = cache.get(abs);
@@ -33,24 +48,51 @@ export function loadReviewDocuments(root: string, scope: string, requested: stri
     size += statSync(abs).size;
     if (size > 2 * 1024 * 1024) throw new AppError(413, "审阅源文件合计超过 2 MiB，请缩小审阅范围");
     const data = readFileSync(abs, "utf8");
-    const value = { content: data.replace(/\r\n?/g, "\n"), version: versionOf(data) };
+    const value = { rawContent: data.replace(/\r\n?/g, "\n"), version: versionOf(data) };
     cache.set(abs, value);
     return value;
   }
   const entry = tree ? "" : entryFor(root, requested, loadPaperProjectConfig(root).mainTexFile);
   const graph = tree
-    ? { files, missing: tree.unreadable }
-    : dependencyGraph(root, entry, (abs) => read(abs).content);
-  const recorded = tree ? [] : recordedInputs(root, entry);
+    ? { files, missing: tree.unreadable, excluded: [] as string[] }
+    : dependencyGraph(root, entry, (abs) => read(abs).rawContent, undefined, {
+        respectIncludeOnly,
+      });
+  const key = (f: string) => (process.platform === "win32" ? f.toLowerCase() : f);
+  const excludedSet = new Set((graph.excluded ?? []).map(key));
+  const rawRecorded = tree ? [] : recordedInputs(root, entry);
+  const recorded = rawRecorded.filter((f) => !excludedSet.has(key(f)));
   if (recorded.length) {
-    const key = (f: string) => (process.platform === "win32" ? f.toLowerCase() : f);
     const all = new Map([...recorded, ...graph.files].map((f) => [key(f), f]));
     graph.files = Array.from(all.values());
   }
-  const texDocuments = graph.files.map((file) => ({ file, ...read(resolveUnder(root, file)) }));
+  let redactedCommentCount = 0;
+  const perFileStats: Array<{ file: string; lines: number; chars: number; redactedComments: number }> = [];
+  const texDocuments = graph.files.map((file) => {
+    const { rawContent, version } = read(resolveUnder(root, file));
+    const redacted = stripComments ? redactTexComments(rawContent) : { text: rawContent, removedComments: 0 };
+    redactedCommentCount += redacted.removedComments;
+    perFileStats.push({
+      file,
+      lines: rawContent.split("\n").length,
+      chars: redacted.text.length,
+      redactedComments: redacted.removedComments,
+    });
+    return { file, content: redacted.text, version };
+  });
+  const allTexInDir = (tree ?? scanTree(root)).files.filter(isManuscript);
+  const includedKeys = new Set(graph.files.map(key));
+  const unreferencedFiles = allTexInDir.filter((f) => !includedKeys.has(key(f)) && !excludedSet.has(key(f)));
+  const scopeVerified = tree ? true : recorded.length > 0;
   return {
+    entryTex: entry,
     texDocuments,
+    perFileStats,
     missing: graph.missing,
+    excludedFiles: graph.excluded ?? [],
+    unreferencedFiles,
+    redactedCommentCount,
+    scopeVerified,
     source: tree ? "directory" : recorded.length ? "recorder+source" : "source",
   };
 }
@@ -144,8 +186,16 @@ export function checkReview(parsed: unknown, docs: ReviewDoc[]) {
         (d) => d.file === item.targetTexFile && d.content.includes(item.originalLatex),
       );
       if (!source || seen.has(item.id)) throw new AppError(422, "建议含重复 ID 或无法定位的原文，请重新生成");
+      const fact = analyzeFactChanges(item.originalLatex, item.proposedLatex);
+      if (fact.structuralError) {
+        throw new AppError(422, "审阅建议含未闭合的 TeX 结构（" + fact.structuralError + "），请重新生成");
+      }
       seen.add(item.id);
-      return { ...item, version: source.version };
+      return {
+        ...item,
+        version: source.version,
+        ...(fact.reasons.length ? { factWarnings: fact.reasons } : {}),
+      };
     }),
   };
 }

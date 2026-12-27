@@ -117,17 +117,44 @@ export interface GlobalAssistantSettings {
   updatedAt: number;
 }
 
+export type SubmissionStage = "initial" | "discussion" | "revision" | "camera_ready";
+export type SubmissionArticleType = "regular" | "challenge" | "resubmission" | "short" | "survey";
+export type RuleMeasure =
+  "mainPdfPagesIncludingReferences" | "mainTextPagesExcludingReferences" | "referencePages" | "abstractWords";
+
+export interface VenueSubmissionRule {
+  id: string;
+  edition?: string;
+  articleTypes?: SubmissionArticleType[];
+  stages?: SubmissionStage[];
+  authority: "official" | "advisory" | "unverified";
+  strength: "required" | "advisory" | "exempt" | "unverified";
+  measure: RuleMeasure;
+  max?: number;
+  source?: string;
+  section?: string;
+  verifiedOn?: string;
+  scopeNote: string;
+}
+
+export type VenueReviewModel = "double_blind" | "single_blind" | "optional_double_blind";
+
 export interface JournalProfile {
   id: string;
   name: string;
   shortName: string;
   publisher: string;
   category: "journal" | "conference";
+  reviewModel?: VenueReviewModel;
   issn?: string;
+  edition?: string;
   venueSearchQuery: string;
   columns: 1 | 2;
   maxPages?: number;
   abstractMaxWords?: number;
+  advisoryAbstractWords?: number;
+  officialSourceUrl?: string;
+  submissionRules?: VenueSubmissionRule[];
   texClass: string;
   texClassOptions: string;
   extraPackages: string[];
@@ -155,6 +182,8 @@ export interface PaperProjectConfig {
   mainTexFile?: string;
   targetJournalId: string;
   activeTemplateId: string;
+  submissionStage?: SubmissionStage;
+  submissionArticleType?: SubmissionArticleType;
   domainTopic: string;
   domainJournalIds: string[];
   domainCollectLimit: number;
@@ -190,11 +219,23 @@ export const BUILTIN_JOURNALS: JournalProfile[] = [
     shortName: "IEEE TPAMI",
     publisher: "IEEE",
     category: "journal",
+    reviewModel: "single_blind",
     issn: "0162-8828",
     venueSearchQuery: "IEEE Transactions on Pattern Analysis and Machine Intelligence",
     columns: 2,
-    maxPages: 14,
-    abstractMaxWords: 200,
+    officialSourceUrl: "https://www.computer.org/csdl/journal/tp/write-for-us/15083",
+    submissionRules: [
+      {
+        id: "ieee-tpami.pages.unverified",
+        authority: "unverified",
+        strength: "unverified",
+        measure: "mainPdfPagesIncludingReferences",
+        source: "https://www.computer.org/publications/author-resources",
+        verifiedOn: "2026-12-27",
+        scopeNote:
+          "TPAMI 具体页数与摘要词数上限待官方正文核实（需区分 Regular / Short / Survey 与出版超页费），不设无依据硬上限",
+      },
+    ],
     texClass: "IEEEtran",
     texClassOptions: "10pt,journal,compsoc",
     extraPackages: ["amsmath,amsfonts", "graphicx", "booktabs", "cite", "hyperref"],
@@ -211,7 +252,7 @@ export const BUILTIN_JOURNALS: JournalProfile[] = [
       eqAbbrevInSentence: "Eq. (1)",
       englishVariant: "US",
       styleNotes:
-        "IEEE Computer Society 顶刊风格：摘要严控 150~200 词，句中图表引用强制缩写为 Fig. 1 / Figs. 1 and 2（句首用 Figure 1），强调理论完备性、复杂度分析与详尽消融实验。",
+        "IEEE Computer Society 顶刊风格：句中图表引用缩写为 Fig. 1 / Figs. 1 and 2（句首用 Figure 1），强调理论完备性、复杂度分析与详尽消融实验。",
     },
     templateSourceUrl: "https://ctan.org/pkg/ieeetran",
   },
@@ -221,11 +262,76 @@ export const BUILTIN_JOURNALS: JournalProfile[] = [
     shortName: "IEEE TMI",
     publisher: "IEEE",
     category: "journal",
+    reviewModel: "single_blind",
     issn: "0278-0062",
     venueSearchQuery: "IEEE Transactions on Medical Imaging",
     columns: 2,
-    maxPages: 12,
+    maxPages: 10,
     abstractMaxWords: 250,
+    officialSourceUrl: "https://ieeetmi.org/authors-instructions/",
+    submissionRules: [
+      {
+        id: "ieee-tmi.regular.initial.pages",
+        articleTypes: ["regular"],
+        stages: ["initial"],
+        authority: "official",
+        strength: "required",
+        measure: "mainPdfPagesIncludingReferences",
+        max: 10,
+        source: "https://ieeetmi.org/authors-instructions/",
+        section: "1.2",
+        verifiedOn: "2026-12-27",
+        scopeNote: "普通稿及专刊初投含参考文献最多 10 页（不可将正文超限内容简单移至补充 PDF）",
+      },
+      {
+        id: "ieee-tmi.challenge.initial.pages",
+        articleTypes: ["challenge"],
+        stages: ["initial"],
+        authority: "official",
+        strength: "required",
+        measure: "mainPdfPagesIncludingReferences",
+        max: 14,
+        source: "https://ieeetmi.org/authors-instructions/",
+        section: "1.2",
+        verifiedOn: "2026-12-27",
+        scopeNote: "符合条件的 Challenge Paper 初投含参考文献最多 14 页",
+      },
+      {
+        id: "ieee-tmi.resubmission.pages",
+        articleTypes: ["resubmission"],
+        stages: ["initial", "revision"],
+        authority: "official",
+        strength: "exempt",
+        measure: "mainPdfPagesIncludingReferences",
+        source: "https://ieeetmi.org/authors-instructions/",
+        section: "1.7",
+        verifiedOn: "2026-12-27",
+        scopeNote: "收到 Reject/Resubmit 后的重投稿免套初投 10 页硬限制（出版超页费另计）",
+      },
+      {
+        id: "ieee-tmi.revision.pages",
+        articleTypes: ["regular", "challenge"],
+        stages: ["revision", "camera_ready"],
+        authority: "official",
+        strength: "advisory",
+        measure: "mainPdfPagesIncludingReferences",
+        source: "https://ieeetmi.org/authors-instructions/",
+        section: "1.7",
+        verifiedOn: "2026-12-27",
+        scopeNote: "返修与终稿按决定信要求核对篇幅及出版超页费",
+      },
+      {
+        id: "ieee-tmi.abstract",
+        authority: "official",
+        strength: "required",
+        measure: "abstractWords",
+        max: 250,
+        source: "https://ieeetmi.org/authors-instructions/",
+        section: "1.3",
+        verifiedOn: "2026-12-27",
+        scopeNote: "摘要至多 250 词，单段且自足",
+      },
+    ],
     texClass: "IEEEtran",
     texClassOptions: "journal",
     extraPackages: ["amsmath,amssymb", "graphicx", "booktabs", "cite", "hyperref"],
@@ -252,11 +358,48 @@ export const BUILTIN_JOURNALS: JournalProfile[] = [
     shortName: "IEEE TIP",
     publisher: "IEEE",
     category: "journal",
+    reviewModel: "single_blind",
     issn: "1057-7149",
     venueSearchQuery: "IEEE Transactions on Image Processing",
     columns: 2,
     maxPages: 13,
-    abstractMaxWords: 200,
+    advisoryAbstractWords: 200,
+    officialSourceUrl: "https://signalprocessingsociety.org/publications-resources/information-authors",
+    submissionRules: [
+      {
+        id: "ieee-tip.regular.initial.pages",
+        articleTypes: ["regular", "resubmission"],
+        stages: ["initial"],
+        authority: "official",
+        strength: "required",
+        measure: "mainPdfPagesIncludingReferences",
+        max: 13,
+        source: "https://signalprocessingsociety.org/publications-resources/information-authors",
+        verifiedOn: "2026-12-27",
+        scopeNote: "常规稿初投及按新稿重投含图表、证明与参考文献最多 13 页双栏",
+      },
+      {
+        id: "ieee-tip.regular.revision.pages",
+        articleTypes: ["regular"],
+        stages: ["revision", "camera_ready"],
+        authority: "official",
+        strength: "required",
+        measure: "mainPdfPagesIncludingReferences",
+        max: 16,
+        source: "https://signalprocessingsociety.org/publications-resources/publications-faq",
+        verifiedOn: "2026-12-27",
+        scopeNote: "修订与终稿阶段含参考文献最多 16 页双栏",
+      },
+      {
+        id: "ieee-tip.abstract.advisory",
+        authority: "advisory",
+        strength: "advisory",
+        measure: "abstractWords",
+        max: 200,
+        verifiedOn: "2026-12-27",
+        scopeNote: "摘要建议约 200 词（写作建议，未在已查官方页确认为硬上限）",
+      },
+    ],
     texClass: "IEEEtran",
     texClassOptions: "journal",
     extraPackages: ["amsmath,amssymb", "graphicx", "booktabs", "cite", "hyperref"],
@@ -283,11 +426,34 @@ export const BUILTIN_JOURNALS: JournalProfile[] = [
     shortName: "MedIA (Elsevier)",
     publisher: "Elsevier",
     category: "journal",
+    reviewModel: "double_blind",
     issn: "1361-8415",
     venueSearchQuery: "Medical Image Analysis",
     columns: 2,
-    maxPages: 18,
     abstractMaxWords: 250,
+    officialSourceUrl: "https://www.sciencedirect.com/science/journal/13618415/publish/guide-for-authors",
+    submissionRules: [
+      {
+        id: "elsevier-media.pages.unverified",
+        authority: "unverified",
+        strength: "unverified",
+        measure: "mainPdfPagesIncludingReferences",
+        source: "https://www.sciencedirect.com/science/journal/13618415/publish/guide-for-authors",
+        verifiedOn: "2026-12-27",
+        scopeNote:
+          "未确认通用硬性页数上限；须另备 Statement of Significance、独立 Highlights 与 Graphical Abstract",
+      },
+      {
+        id: "elsevier-media.abstract",
+        authority: "official",
+        strength: "required",
+        measure: "abstractWords",
+        max: 250,
+        source: "https://www.sciencedirect.com/science/journal/13618415/publish/guide-for-authors",
+        verifiedOn: "2026-12-27",
+        scopeNote: "摘要至多 250 词；Highlights 单独提交（3–5 条，每条含空格 ≤85 字符）",
+      },
+    ],
     texClass: "elsarticle",
     texClassOptions: "final,5p,times,twocolumn",
     extraPackages: ["amsmath,amssymb", "graphicx", "booktabs", "hyperref"],
@@ -304,7 +470,7 @@ export const BUILTIN_JOURNALS: JournalProfile[] = [
       eqAbbrevInSentence: "Eq. (1)",
       englishVariant: "US",
       styleNotes:
-        "Elsevier MedIA 顶刊风格：常配 Graphical Abstract 与 Highlights（3~5 条，每条 ≤85 字符），实验强调临床动机、配对统计检验（Wilcoxon / DeLong test）、失败案例分析与 Discussion 独立成节。",
+        "Elsevier MedIA 顶刊规范：需提交 Statement of Significance、独立 Highlights（3~5 条，每条含空格 ≤85 字符）与 Graphical Abstract，实验强调临床动机、配对统计检验（Wilcoxon / DeLong test）、失败案例分析与 Discussion 独立成节。",
     },
     templateSourceUrl: "https://ctan.org/pkg/elsarticle",
   },
@@ -314,11 +480,36 @@ export const BUILTIN_JOURNALS: JournalProfile[] = [
     shortName: "Pattern Recognition",
     publisher: "Elsevier",
     category: "journal",
+    reviewModel: "single_blind",
     issn: "0031-3203",
     venueSearchQuery: "Pattern Recognition",
     columns: 1,
-    maxPages: 25,
-    abstractMaxWords: 250,
+    maxPages: 35,
+    officialSourceUrl: "https://www.sciencedirect.com/science/journal/00313203/publish/guide-for-authors",
+    submissionRules: [
+      {
+        id: "elsevier-pr.regular.pages",
+        articleTypes: ["regular"],
+        authority: "official",
+        strength: "required",
+        measure: "mainPdfPagesIncludingReferences",
+        max: 35,
+        source: "https://www.sciencedirect.com/science/journal/00313203/publish/guide-for-authors",
+        verifiedOn: "2026-12-27",
+        scopeNote: "普通稿单栏双倍行距 20–35 页（含图表与参考文献，附录计页请人工复核）；另需 Highlights",
+      },
+      {
+        id: "elsevier-pr.survey.pages",
+        articleTypes: ["survey"],
+        authority: "official",
+        strength: "required",
+        measure: "mainPdfPagesIncludingReferences",
+        max: 40,
+        source: "https://www.sciencedirect.com/science/journal/00313203/publish/guide-for-authors",
+        verifiedOn: "2026-12-27",
+        scopeNote: "综述稿单栏双倍行距至多 40 页",
+      },
+    ],
     texClass: "elsarticle",
     texClassOptions: "preprint,12pt",
     extraPackages: ["amsmath,amssymb", "graphicx", "booktabs", "hyperref"],
@@ -335,20 +526,36 @@ export const BUILTIN_JOURNALS: JournalProfile[] = [
       eqAbbrevInSentence: "Eq. (1)",
       englishVariant: "US",
       styleNotes:
-        "Elsevier Pattern Recognition 投稿通常采用单栏 12pt preprint 排版，编号制引用 elsarticle-num，要求清晰的算法伪代码或流程框图与系统性消融实验。",
+        "Elsevier Pattern Recognition 投稿采用单栏双倍行距排版，编号制引用 elsarticle-num，要求清晰的算法伪代码或流程框图与系统性消融实验。",
     },
     templateSourceUrl: "https://ctan.org/pkg/elsarticle",
   },
   {
     id: "cvpr",
     name: "IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)",
-    shortName: "CVPR / ICCV",
+    shortName: "CVPR",
     publisher: "IEEE/CVF",
     category: "conference",
+    reviewModel: "double_blind",
+    edition: "2027",
     venueSearchQuery: "Conference on Computer Vision and Pattern Recognition",
     columns: 2,
     maxPages: 8,
-    abstractMaxWords: 200,
+    officialSourceUrl: "https://cvpr.thecvf.com/Conferences/2027/AuthorGuidelines",
+    submissionRules: [
+      {
+        id: "cvpr.2027.main.pages",
+        edition: "2027",
+        authority: "official",
+        strength: "required",
+        measure: "mainTextPagesExcludingReferences",
+        max: 8,
+        source: "https://cvpr.thecvf.com/Conferences/2027/AuthorGuidelines",
+        verifiedOn: "2026-12-27",
+        scopeNote:
+          "CVPR 2027 正文含图表最多 8 页（双盲、须加载当届样式；纯参考文献及必填 LLM Usage Statement 可在额外页）",
+      },
+    ],
     texClass: "article",
     texClassOptions: "10pt,twocolumn,letterpaper",
     extraPackages: ["amsmath,amssymb", "graphicx", "booktabs", "hyperref"],
@@ -375,10 +582,39 @@ export const BUILTIN_JOURNALS: JournalProfile[] = [
     shortName: "NeurIPS",
     publisher: "NeurIPS",
     category: "conference",
+    reviewModel: "double_blind",
+    edition: "2026",
     venueSearchQuery: "Neural Information Processing Systems",
     columns: 1,
     maxPages: 9,
-    abstractMaxWords: 220,
+    officialSourceUrl: "https://neurips.cc/Conferences/2026/MainTrackHandbook",
+    submissionRules: [
+      {
+        id: "neurips.2026.initial.pages",
+        edition: "2026",
+        stages: ["initial", "discussion", "revision"],
+        authority: "official",
+        strength: "required",
+        measure: "mainTextPagesExcludingReferences",
+        max: 9,
+        source: "https://neurips.cc/Conferences/2026/MainTrackHandbook",
+        verifiedOn: "2026-12-27",
+        scopeNote:
+          "NeurIPS 2026 初投正文最多 9 页（双盲；参考文献、技术附录与必填 Paper Checklist 不计入正文页数）",
+      },
+      {
+        id: "neurips.2026.camera_ready.pages",
+        edition: "2026",
+        stages: ["camera_ready"],
+        authority: "official",
+        strength: "required",
+        measure: "mainTextPagesExcludingReferences",
+        max: 10,
+        source: "https://neurips.cc/Conferences/2026/MainTrackHandbook",
+        verifiedOn: "2026-12-27",
+        scopeNote: "NeurIPS 2026 终稿正文最多 10 页（不含参考文献、技术附录与 Paper Checklist）",
+      },
+    ],
     texClass: "article",
     texClassOptions: "10pt",
     extraPackages: ["amsmath,amssymb", "graphicx", "booktabs", "natbib", "hyperref"],
@@ -405,10 +641,39 @@ export const BUILTIN_JOURNALS: JournalProfile[] = [
     shortName: "ICML",
     publisher: "PMLR",
     category: "conference",
+    reviewModel: "double_blind",
+    edition: "2027",
     venueSearchQuery: "International Conference on Machine Learning",
     columns: 2,
     maxPages: 8,
-    abstractMaxWords: 200,
+    officialSourceUrl: "https://icml.cc/Conferences/2027/AuthorInstructions",
+    submissionRules: [
+      {
+        id: "icml.2027.initial.pages",
+        edition: "2027",
+        stages: ["initial", "discussion", "revision"],
+        authority: "official",
+        strength: "required",
+        measure: "mainTextPagesExcludingReferences",
+        max: 8,
+        source: "https://icml.cc/Conferences/2027/AuthorInstructions",
+        verifiedOn: "2026-12-27",
+        scopeNote:
+          "ICML 2027 初投正文最多 8 页（双盲；参考文献、附录及参考文献前的 AI Disclosure Statement 不计入正文页数）",
+      },
+      {
+        id: "icml.2027.camera_ready.pages",
+        edition: "2027",
+        stages: ["camera_ready"],
+        authority: "official",
+        strength: "required",
+        measure: "mainTextPagesExcludingReferences",
+        max: 9,
+        source: "https://icml.cc/Conferences/2027/AuthorInstructions",
+        verifiedOn: "2026-12-27",
+        scopeNote: "ICML 2027 终稿正文最多 9 页（不含参考文献、附录与 AI Disclosure Statement）",
+      },
+    ],
     texClass: "article",
     texClassOptions: "10pt,twocolumn",
     extraPackages: ["amsmath,amssymb", "graphicx", "booktabs", "natbib", "hyperref"],
@@ -434,10 +699,39 @@ export const BUILTIN_JOURNALS: JournalProfile[] = [
     shortName: "ICLR",
     publisher: "OpenReview",
     category: "conference",
+    reviewModel: "double_blind",
+    edition: "2027",
     venueSearchQuery: "International Conference on Learning Representations",
     columns: 1,
-    maxPages: 10,
-    abstractMaxWords: 220,
+    maxPages: 9,
+    officialSourceUrl: "https://iclr.cc/Conferences/2027/AuthorGuidelines",
+    submissionRules: [
+      {
+        id: "iclr.2027.initial.pages",
+        edition: "2027",
+        stages: ["initial"],
+        authority: "official",
+        strength: "required",
+        measure: "mainTextPagesExcludingReferences",
+        max: 9,
+        source: "https://iclr.cc/Conferences/2027/AuthorGuidelines",
+        verifiedOn: "2026-12-27",
+        scopeNote:
+          "ICLR 2027 初投正文最多 9 页（双盲适用于主稿与补充材料；参考文献及必填 AI 使用声明不计入正文页数）",
+      },
+      {
+        id: "iclr.2027.discussion.pages",
+        edition: "2027",
+        stages: ["discussion", "revision", "camera_ready"],
+        authority: "official",
+        strength: "required",
+        measure: "mainTextPagesExcludingReferences",
+        max: 10,
+        source: "https://iclr.cc/Conferences/2027/AuthorGuidelines",
+        verifiedOn: "2026-12-27",
+        scopeNote: "ICLR 2027 讨论、答辩与终稿阶段正文最多 10 页（不含参考文献与 AI 使用声明）",
+      },
+    ],
     texClass: "article",
     texClassOptions: "10pt",
     extraPackages: ["amsmath,amssymb", "graphicx", "booktabs", "natbib", "hyperref"],
@@ -463,10 +757,52 @@ export const BUILTIN_JOURNALS: JournalProfile[] = [
     shortName: "MICCAI (LNCS)",
     publisher: "Springer",
     category: "conference",
+    reviewModel: "double_blind",
+    edition: "2026",
     venueSearchQuery: "Medical Image Computing and Computer Assisted Intervention",
     columns: 1,
     maxPages: 8,
     abstractMaxWords: 250,
+    officialSourceUrl:
+      "https://conferences.miccai.org/2026/files/downloads/MICCAI2026-Submitting-to-MICCAI-Avoiding-Desk-Reject.pdf",
+    submissionRules: [
+      {
+        id: "miccai.2026.main.pages",
+        edition: "2026",
+        authority: "official",
+        strength: "required",
+        measure: "mainTextPagesExcludingReferences",
+        max: 8,
+        source:
+          "https://conferences.miccai.org/2026/files/downloads/MICCAI2026-Submitting-to-MICCAI-Avoiding-Desk-Reject.pdf",
+        verifiedOn: "2026-12-27",
+        scopeNote: "MICCAI 2026 正文内容最多 8 页（必须保留当届模板预置匿名作者区，不可删改或填实名）",
+      },
+      {
+        id: "miccai.2026.refs.pages",
+        edition: "2026",
+        authority: "official",
+        strength: "required",
+        measure: "referencePages",
+        max: 2,
+        source:
+          "https://conferences.miccai.org/2026/files/downloads/MICCAI2026-Submitting-to-MICCAI-Avoiding-Desk-Reject.pdf",
+        verifiedOn: "2026-12-27",
+        scopeNote: "参考文献单独至多 2 页",
+      },
+      {
+        id: "miccai.2026.abstract",
+        edition: "2026",
+        authority: "official",
+        strength: "required",
+        measure: "abstractWords",
+        max: 250,
+        source:
+          "https://conferences.miccai.org/2026/files/downloads/MICCAI2026-Submitting-to-MICCAI-Avoiding-Desk-Reject.pdf",
+        verifiedOn: "2026-12-27",
+        scopeNote: "摘要 150–250 词并附 Keywords",
+      },
+    ],
     texClass: "llncs",
     texClassOptions: "runningheads",
     extraPackages: ["amsmath,amssymb", "graphicx", "booktabs", "hyperref"],
@@ -489,14 +825,42 @@ export const BUILTIN_JOURNALS: JournalProfile[] = [
   },
   {
     id: "acm-mm",
-    name: "ACM International Conference on Multimedia / ACM TOG (acmart)",
-    shortName: "ACM (acmart)",
+    name: "ACM International Conference on Multimedia (ACM MM)",
+    shortName: "ACM MM",
     publisher: "ACM",
     category: "conference",
+    reviewModel: "double_blind",
+    edition: "2026",
     venueSearchQuery: "ACM International Conference on Multimedia",
     columns: 2,
-    maxPages: 9,
-    abstractMaxWords: 200,
+    maxPages: 8,
+    officialSourceUrl: "https://2026.acmmm.org/site/cfp-guidelines.html",
+    submissionRules: [
+      {
+        id: "acm-mm.2026.main.pages",
+        edition: "2026",
+        articleTypes: ["regular"],
+        authority: "official",
+        strength: "required",
+        measure: "mainTextPagesExcludingReferences",
+        max: 8,
+        source: "https://2026.acmmm.org/site/cfp-guidelines.html",
+        verifiedOn: "2026-12-27",
+        scopeNote: "ACM MM 2026 技术论文正文 6–8 页（双盲），另加至多 2 页纯参考文献",
+      },
+      {
+        id: "acm-mm.2026.refs.pages",
+        edition: "2026",
+        articleTypes: ["regular"],
+        authority: "official",
+        strength: "required",
+        measure: "referencePages",
+        max: 2,
+        source: "https://2026.acmmm.org/site/cfp-guidelines.html",
+        verifiedOn: "2026-12-27",
+        scopeNote: "纯参考文献至多 2 页",
+      },
+    ],
     texClass: "acmart",
     texClassOptions: "sigconf",
     extraPackages: ["graphicx", "booktabs"],
@@ -519,15 +883,39 @@ export const BUILTIN_JOURNALS: JournalProfile[] = [
   },
   {
     id: "nature-comms",
-    name: "Nature Communications / Nature Portfolio",
+    name: "Nature Communications",
     shortName: "Nature Comms",
     publisher: "Nature Portfolio",
     category: "journal",
+    reviewModel: "optional_double_blind",
     issn: "2041-1723",
     venueSearchQuery: "Nature Communications",
     columns: 1,
-    maxPages: 15,
-    abstractMaxWords: 150,
+    advisoryAbstractWords: 150,
+    officialSourceUrl: "https://www.nature.com/ncomms/submit/how-to-submit",
+    submissionRules: [
+      {
+        id: "nature-comms.initial.flexible",
+        stages: ["initial"],
+        authority: "official",
+        strength: "advisory",
+        measure: "mainPdfPagesIncludingReferences",
+        source: "https://www.nature.com/documents/ncomms-submission-guide.pdf",
+        verifiedOn: "2026-12-27",
+        scopeNote:
+          "初投允许合理范围内的灵活排版（Article 参照约 150 词摘要、5,000 词正文与 10 个展示项），不因 PDF 页数硬判失败；返修按编辑要求收紧",
+      },
+      {
+        id: "nature-comms.abstract.advisory",
+        authority: "advisory",
+        strength: "advisory",
+        measure: "abstractWords",
+        max: 150,
+        source: "https://www.nature.com/documents/ncomms-submission-guide.pdf",
+        verifiedOn: "2026-12-27",
+        scopeNote: "Article 摘要参照约 150 词且不含文献引用",
+      },
+    ],
     texClass: "article",
     texClassOptions: "11pt",
     extraPackages: ["amsmath,amssymb", "graphicx", "booktabs", "geometry", "hyperref"],
@@ -544,7 +932,7 @@ export const BUILTIN_JOURNALS: JournalProfile[] = [
       eqAbbrevInSentence: "equation (1)",
       englishVariant: "UK",
       styleNotes:
-        "Nature 子刊行文规范：摘要严禁超过 150 词且不含引用；正文顺序通常为 Introduction → Results → Discussion → Methods；子图用小写粗体 a, b, c（引用写 Fig. 1a），强调整体跨学科可读性与统计样本量 n 标注。",
+        "Nature Communications 行文规范：Article 摘要通常约 150 词且不含引用；正文顺序通常为 Introduction → Results → Discussion → Methods；子图用小写粗体 a, b, c（引用写 Fig. 1a），强调整体跨学科可读性与统计样本量 n 标注。",
     },
   },
 ];
@@ -716,6 +1104,253 @@ export function getJournalById(journalId: string): JournalProfile | undefined {
   return listJournalsCatalog().find((j) => j.id === journalId);
 }
 
+export interface VenueRuleCheckItem {
+  ruleId: string;
+  measure: RuleMeasure;
+  authority: "official" | "advisory" | "unverified";
+  strength: "required" | "advisory" | "exempt" | "unverified";
+  limit?: number;
+  actual?: number;
+  status: "within_limit" | "over_limit" | "advisory_exceeded" | "exempt" | "unverified" | "unchecked";
+  edition?: string;
+  source?: string;
+  section?: string;
+  verifiedOn?: string;
+  scopeNote: string;
+  message: string;
+}
+
+export interface VenueRuleEvaluation {
+  venueId: string;
+  venueName: string;
+  shortName: string;
+  category: "journal" | "conference";
+  edition?: string;
+  stage: SubmissionStage;
+  articleType: SubmissionArticleType;
+  pageRule: VenueRuleCheckItem;
+  referencePageRule?: VenueRuleCheckItem;
+  abstractRule: VenueRuleCheckItem;
+  overLimit: boolean;
+  warnings: string[];
+}
+
+const STAGE_LABELS: Record<SubmissionStage, string> = {
+  initial: "初投",
+  discussion: "讨论/答辩",
+  revision: "返修",
+  camera_ready: "终稿",
+};
+
+const ARTICLE_TYPE_LABELS: Record<SubmissionArticleType, string> = {
+  regular: "普通稿",
+  challenge: "Challenge 稿",
+  resubmission: "退修重投",
+  short: "短文",
+  survey: "综述",
+};
+
+function pickBestRule(
+  rules: VenueSubmissionRule[],
+  measures: RuleMeasure[],
+  stage: SubmissionStage,
+  articleType: SubmissionArticleType,
+): VenueSubmissionRule | undefined {
+  let best: { rule: VenueSubmissionRule; score: number } | undefined;
+  for (const rule of rules) {
+    if (!measures.includes(rule.measure)) continue;
+    if (rule.articleTypes && !rule.articleTypes.includes(articleType)) continue;
+    if (rule.stages && !rule.stages.includes(stage)) continue;
+    const score = (rule.articleTypes ? 2 : 0) + (rule.stages ? 1 : 0);
+    if (!best || score > best.score) best = { rule, score };
+  }
+  return best?.rule;
+}
+
+function buildRuleCheckItem(
+  rule: VenueSubmissionRule,
+  actual: number | undefined,
+  venueLabel: string,
+  unit: "页" | "词",
+): VenueRuleCheckItem {
+  const base = {
+    ruleId: rule.id,
+    measure: rule.measure,
+    authority: rule.authority,
+    strength: rule.strength,
+    limit: rule.max,
+    actual,
+    edition: rule.edition,
+    source: rule.source,
+    section: rule.section,
+    verifiedOn: rule.verifiedOn,
+    scopeNote: rule.scopeNote,
+  };
+  if (rule.strength === "exempt") {
+    return {
+      ...base,
+      status: "exempt",
+      message: `${venueLabel}：${rule.scopeNote}`,
+    };
+  }
+  if (rule.strength === "unverified" || rule.max === undefined) {
+    return {
+      ...base,
+      status: rule.strength === "advisory" ? "unchecked" : "unverified",
+      message: `${venueLabel}：${rule.scopeNote}`,
+    };
+  }
+  if (actual === undefined || !Number.isFinite(actual)) {
+    return {
+      ...base,
+      status: "unchecked",
+      message: `${venueLabel}：上限 ${rule.max} ${unit}（${rule.scopeNote}）`,
+    };
+  }
+  if (actual > rule.max) {
+    const overBy = actual - rule.max;
+    const isHard = rule.strength === "required";
+    return {
+      ...base,
+      status: isHard ? "over_limit" : "advisory_exceeded",
+      message: isHard
+        ? `${venueLabel} 超出官方上限：当前 ${actual} ${unit} > 上限 ${rule.max} ${unit}（超出 ${overBy} ${unit}；${rule.scopeNote}）`
+        : `${venueLabel} 超出写作建议值：当前 ${actual} ${unit} > 参考 ${rule.max} ${unit}（${rule.scopeNote}）`,
+    };
+  }
+  return {
+    ...base,
+    status: "within_limit",
+    message: `${venueLabel} 符合上限：当前 ${actual} ${unit} ≤ ${rule.max} ${unit}（${rule.scopeNote}）`,
+  };
+}
+
+export function evaluateVenueSubmissionRules(params: {
+  journal: JournalProfile | string;
+  stage?: SubmissionStage;
+  articleType?: SubmissionArticleType;
+  pageCount?: number;
+  totalPages?: number;
+  mainTextPages?: number;
+  referencePages?: number;
+  abstractWords?: number;
+}): VenueRuleEvaluation {
+  const resolved = typeof params.journal === "string" ? getJournalById(params.journal) : params.journal;
+  if (!resolved) throw new AppError(400, "未知的期刊或会议配置");
+  const stage: SubmissionStage = params.stage ?? "initial";
+  const articleType: SubmissionArticleType = params.articleType ?? "regular";
+  const rules = resolved.submissionRules ?? [];
+  const label = `${resolved.shortName}${resolved.edition ? " " + resolved.edition : ""}（${STAGE_LABELS[stage]}·${ARTICLE_TYPE_LABELS[articleType]}）`;
+
+  const matchedPageRule =
+    pickBestRule(
+      rules,
+      ["mainPdfPagesIncludingReferences", "mainTextPagesExcludingReferences"],
+      stage,
+      articleType,
+    ) ??
+    (resolved.maxPages !== undefined
+      ? {
+          id: `${resolved.id}.custom.pages`,
+          authority: resolved.custom ? "unverified" : "official",
+          strength: resolved.custom ? "advisory" : "required",
+          measure:
+            resolved.category === "conference"
+              ? "mainTextPagesExcludingReferences"
+              : "mainPdfPagesIncludingReferences",
+          max: resolved.maxPages,
+          source: resolved.officialSourceUrl,
+          scopeNote: resolved.custom
+            ? `用户自定义页数上限 ${resolved.maxPages} 页（未附官方核验条款）`
+            : `上限 ${resolved.maxPages} 页`,
+        }
+      : {
+          id: `${resolved.id}.pages.unknown`,
+          authority: "unverified",
+          strength: "unverified",
+          measure:
+            resolved.category === "conference"
+              ? "mainTextPagesExcludingReferences"
+              : "mainPdfPagesIncludingReferences",
+          source: resolved.officialSourceUrl,
+          scopeNote: "暂无已核实页数上限（待查）",
+        });
+
+  const pageActual =
+    matchedPageRule.measure === "mainTextPagesExcludingReferences"
+      ? (params.mainTextPages ??
+        (params.totalPages !== undefined && params.referencePages !== undefined
+          ? Math.max(0, params.totalPages - params.referencePages)
+          : params.pageCount))
+      : (params.totalPages ??
+        params.pageCount ??
+        (params.mainTextPages !== undefined
+          ? params.mainTextPages + (params.referencePages ?? 0)
+          : undefined));
+
+  const pageRule = buildRuleCheckItem(matchedPageRule, pageActual, label, "页");
+
+  const matchedRefRule = pickBestRule(rules, ["referencePages"], stage, articleType);
+  const referencePageRule = matchedRefRule
+    ? buildRuleCheckItem(matchedRefRule, params.referencePages, label + "参考文献", "页")
+    : undefined;
+
+  const matchedAbstractRule =
+    pickBestRule(rules, ["abstractWords"], stage, articleType) ??
+    (resolved.abstractMaxWords !== undefined
+      ? {
+          id: `${resolved.id}.custom.abstract`,
+          authority: resolved.custom ? "unverified" : "official",
+          strength: resolved.custom ? "advisory" : "required",
+          measure: "abstractWords",
+          max: resolved.abstractMaxWords,
+          source: resolved.officialSourceUrl,
+          scopeNote: resolved.custom
+            ? `用户自定义摘要上限 ${resolved.abstractMaxWords} 词（未附官方核验条款）`
+            : `摘要至多 ${resolved.abstractMaxWords} 词`,
+        }
+      : resolved.advisoryAbstractWords !== undefined
+        ? {
+            id: `${resolved.id}.advisory.abstract`,
+            authority: "advisory",
+            strength: "advisory",
+            measure: "abstractWords",
+            max: resolved.advisoryAbstractWords,
+            source: resolved.officialSourceUrl,
+            scopeNote: `摘要参考约 ${resolved.advisoryAbstractWords} 词（写作建议）`,
+          }
+        : {
+            id: `${resolved.id}.abstract.unknown`,
+            authority: "unverified",
+            strength: "unverified",
+            measure: "abstractWords",
+            source: resolved.officialSourceUrl,
+            scopeNote: "暂无已核实摘要词数上限（待查）",
+          });
+
+  const abstractRule = buildRuleCheckItem(matchedAbstractRule, params.abstractWords, label + "摘要", "词");
+
+  const warnings: string[] = [];
+  if (pageRule.status === "over_limit") warnings.push(pageRule.message);
+  if (referencePageRule?.status === "over_limit") warnings.push(referencePageRule.message);
+  if (abstractRule.status === "over_limit") warnings.push(abstractRule.message);
+
+  return {
+    venueId: resolved.id,
+    venueName: resolved.name,
+    shortName: resolved.shortName,
+    category: resolved.category,
+    edition: resolved.edition,
+    stage,
+    articleType,
+    pageRule,
+    referencePageRule,
+    abstractRule,
+    overLimit: warnings.length > 0,
+    warnings,
+  };
+}
+
 export function upsertCustomJournal(profile: Partial<JournalProfile> & { name: string }): JournalProfile {
   ensurePluginConfigDirs();
   const id =
@@ -729,6 +1364,17 @@ export function upsertCustomJournal(profile: Partial<JournalProfile> & { name: s
       "-" +
       Date.now().toString(36).slice(-4);
 
+  const parsedMaxPages =
+    profile.maxPages !== undefined && profile.maxPages !== null && Number(profile.maxPages) > 0
+      ? Number(profile.maxPages)
+      : undefined;
+  const parsedAbstractMax =
+    profile.abstractMaxWords !== undefined &&
+    profile.abstractMaxWords !== null &&
+    Number(profile.abstractMaxWords) > 0
+      ? Number(profile.abstractMaxWords)
+      : undefined;
+
   const created: JournalProfile = {
     id,
     name: profile.name.trim(),
@@ -736,10 +1382,12 @@ export function upsertCustomJournal(profile: Partial<JournalProfile> & { name: s
     publisher: (profile.publisher || "Custom").trim(),
     category: profile.category === "conference" ? "conference" : "journal",
     issn: profile.issn?.trim() || undefined,
+    edition: profile.edition?.trim() || undefined,
     venueSearchQuery: (profile.venueSearchQuery || profile.name).trim(),
     columns: profile.columns === 1 ? 1 : 2,
-    maxPages: profile.maxPages ? Number(profile.maxPages) : undefined,
-    abstractMaxWords: profile.abstractMaxWords ? Number(profile.abstractMaxWords) : 250,
+    maxPages: parsedMaxPages,
+    abstractMaxWords: parsedAbstractMax,
+    officialSourceUrl: profile.officialSourceUrl?.trim() || undefined,
     texClass: (profile.texClass || "article").trim(),
     texClassOptions: (profile.texClassOptions || (profile.columns === 2 ? "10pt,twocolumn" : "11pt")).trim(),
     extraPackages: profile.extraPackages?.length
@@ -827,6 +1475,8 @@ export function loadPaperProjectConfig(paperDir: string, paperName = ""): PaperP
         mainTexFile: parsed.mainTexFile || "",
         targetJournalId: parsed.targetJournalId || "",
         activeTemplateId: parsed.activeTemplateId || "",
+        submissionStage: parsed.submissionStage ?? "initial",
+        submissionArticleType: parsed.submissionArticleType ?? "regular",
         domainTopic: parsed.domainTopic || "",
         domainJournalIds: parsed.domainJournalIds ?? [],
         domainCollectLimit: Math.min(parsed.domainCollectLimit ?? 8, parsed.domainMaxLimit ?? 50),
@@ -854,6 +1504,8 @@ export function loadPaperProjectConfig(paperDir: string, paperName = ""): PaperP
     paperName: paperName || path.basename(paperDir),
     targetJournalId: "",
     activeTemplateId: "",
+    submissionStage: "initial",
+    submissionArticleType: "regular",
     domainTopic: "",
     domainJournalIds: [],
     domainCollectLimit: 8,
@@ -942,6 +1594,12 @@ export function updatePaperProjectConfig(
     mainTexFile: patch.mainTexFile !== undefined ? patch.mainTexFile : cur.mainTexFile,
     targetJournalId: patch.targetJournalId !== undefined ? patch.targetJournalId : cur.targetJournalId,
     activeTemplateId: patch.activeTemplateId !== undefined ? patch.activeTemplateId : cur.activeTemplateId,
+    submissionStage:
+      patch.submissionStage !== undefined ? patch.submissionStage : (cur.submissionStage ?? "initial"),
+    submissionArticleType:
+      patch.submissionArticleType !== undefined
+        ? patch.submissionArticleType
+        : (cur.submissionArticleType ?? "regular"),
     domainTopic: patch.domainTopic ?? cur.domainTopic,
     domainJournalIds: patch.domainJournalIds ?? cur.domainJournalIds,
     domainCollectLimit:

@@ -443,7 +443,16 @@ def intercept(route):
                         "height": 800,
                         "fullText": "Page " + str(k),
                         "words": [
-                            {"t": "Page " + str(k), "x": 20, "y": 20, "w": 65, "h": 12}
+                            {
+                                "t": "Page " + str(k),
+                                "x": 20,
+                                "y": 20,
+                                "w": 65,
+                                "h": 12,
+                                "sentence": k,
+                                "paragraph": k,
+                                "line": 1,
+                            }
                         ],
                     }
                     for k in range(1, 51)
@@ -754,6 +763,644 @@ try:
                 "task_gone",
                 any("tasks/detail?id=expired-task" in uri for _, uri in requests),
             )
+            # Verify floating/resizable AI assistant window, unified "修改" yellow highlight, and PDF R1 toggle/popover.
+            default_docked = not p.locator("#aiPane").evaluate(
+                "el => el.classList.contains('is-floating')"
+            )
+            ed_w_before = p.locator("#editorPane").bounding_box()["width"]
+            p.locator("#floatAiBtn").click()
+            floated_ok = p.locator("#aiPane").evaluate(
+                "el => el.classList.contains('is-floating')"
+            )
+            ed_w_floated = p.locator("#editorPane").bounding_box()["width"]
+            p.locator("#maxAiFloatBtn").click()
+            max_ok = p.locator("#aiPane").evaluate(
+                "el => el.classList.contains('is-maximized')"
+            )
+            p.locator("#floatAiBtn").click()
+            redocked_ok = not p.locator("#aiPane").evaluate(
+                "el => el.classList.contains('is-floating')"
+            )
+
+            pdf.evaluate("box => { box.scrollTop = 0; }")
+            p1_word = pdf.locator('.pdf-text-layer[data-page="1"] .pdf-word').first
+            expect(p1_word).to_be_visible()
+            wbox = p1_word.bounding_box()
+            p.mouse.click(wbox["x"] + wbox["width"] / 2, wbox["y"] + wbox["height"] / 2)
+            expect(p.locator("#selActionMenu")).to_be_visible()
+            no_stash_btn = p.locator("#selStashBtn").count() == 0
+            p.locator("#selReviseBtn").click()
+            expect(p.locator("#selDetailCard")).to_be_visible()
+            p.locator("#revCritiqueInput").fill("真人黄标修改意见")
+            p.locator("#revStashOnlyBtn").click()
+            expect(pdf.locator(".pdf-hl-badge.human-note")).to_have_count(1)
+
+            def mock_r1_detail(route):
+                route.fulfill(
+                    json={
+                        "task": {
+                            "id": "r1-ux-task",
+                            "kind": "full-review",
+                            "status": "completed",
+                            "workspaceId": route.request.headers["x-pa-workspace"],
+                            "result": {
+                                "summary": "Synthetic UX review",
+                                "items": [
+                                    {
+                                        "id": "r1-item",
+                                        "targetTexFile": "main.tex",
+                                        "category": "学术表达",
+                                        "issue": "增强句式清晰度",
+                                        "originalLatex": r"\textbf{Page} 2 \cite{smith2024}",
+                                        "proposedLatex": r"\textbf{Page} 2 refined \cite{smith2024}",
+                                    },
+                                    {
+                                        "id": "r2-item",
+                                        "targetTexFile": "main.tex",
+                                        "category": "段落衔接",
+                                        "issue": "补充承接词",
+                                        "originalLatex": r"Page 3~\ref{fig:demo}",
+                                        "proposedLatex": r"Moreover, Page 3~\ref{fig:demo}",
+                                    },
+                                ],
+                            },
+                        }
+                    }
+                )
+
+            p.route("**/api/tasks/detail?id=r1-ux-task", mock_r1_detail)
+            p.route(
+                "**/api/ai/full-review",
+                lambda r: r.fulfill(json={"ok": True, "taskId": "r1-ux-task"}),
+            )
+            p.locator("#aiTabReview").click()
+            p.locator("#frStartBtn").click()
+            r1_badge = pdf.locator('.pdf-hl-badge.agent-suggest[data-review-idx="0"]')
+            expect(r1_badge).to_have_text("R1", timeout=10000)
+            exact_pdf_pages = (
+                pdf.locator('.pdf-annot-layer[data-page="2"] .pdf-hl-badge[data-review-idx="0"]').count() == 1
+                and pdf.locator('.pdf-annot-layer[data-page="3"] .pdf-hl-badge[data-review-idx="1"]').count() == 1
+                and pdf.locator('.pdf-annot-layer[data-page="1"] .pdf-hl-badge[data-review-idx]').count() == 0
+            )
+            p.locator("#aiTabChat").click()
+            kept_on_chat = r1_badge.count() == 1
+            p.locator("#togglePdfReviewMarksBtn").click()
+            hidden_r1_kept_human = (
+                r1_badge.count() == 0
+                and pdf.locator(".pdf-hl-badge.human-note").count() == 1
+            )
+            p.locator("#togglePdfReviewMarksBtn").click()
+            expect(r1_badge).to_have_count(1)
+            r1_badge.scroll_into_view_if_needed()
+            r1_badge.click()
+            expect(p.locator("#selCardTitle")).to_have_text("R1 · Agent 审阅建议")
+            p.locator("#popAgreeRevBtn").click()
+            stayed_on_r1 = (
+                p.locator("#selDetailCard").is_visible()
+                and p.locator("#selCardTitle").inner_text() == "R1 · Agent 审阅建议"
+                and "已标记同意" in p.locator("#popAgreeRevBtn").inner_text()
+            )
+            p.locator("#popAgreeRevBtn").click()
+            canceled_agree_on_r1 = "✓ 标记同意" == p.locator("#popAgreeRevBtn").inner_text().strip()
+            p.locator("#popHumanNoteTa").fill("真人覆盖Agent建议")
+            p.locator("#popSaveNoteBtn").click()
+            turned_yellow = (
+                pdf.locator('.pdf-hl-badge.human-note[data-review-idx="0"]').count() == 1
+            )
+            p.unroute("**/api/tasks/detail?id=r1-ux-task")
+            p.unroute("**/api/ai/full-review")
+            p.locator("#batchToggleDrawerBtn").click()
+            p.locator("#batchClearAllBtn").click()
+            p.locator("#aiTabReview").click()
+            p.locator("#frComposerToggleBtn").click()
+            composer_collapsed = (
+                not p.locator("#frPromptInput").is_visible()
+                and p.locator("#frTargetName").is_visible()
+            )
+            p.locator("#frComposerToggleBtn").click()
+            composer_expanded = p.locator("#frPromptInput").is_visible()
+            p.locator("#floatAiBtn").click()
+            side_by_side_in_float = p.evaluate("""() => {
+              const cols = document.querySelectorAll('#frList .fr-item[data-review-idx="0"] .fr-diff-col');
+              if (cols.length !== 2) return false;
+              const a = cols[0].getBoundingClientRect();
+              const b = cols[1].getBoundingClientRect();
+              return b.left > a.left + 80 && Math.abs(a.top - b.top) < 8;
+            }""")
+            p.locator("#floatAiBtn").click()
+            log(
+                "float_review_ux",
+                {
+                    "defaultDocked": default_docked,
+                    "floatedWide": floated_ok and ed_w_floated > ed_w_before and max_ok,
+                    "redocked": redocked_ok,
+                    "unifiedReviseOnly": no_stash_btn,
+                    "keptOnChatAndToggleable": kept_on_chat and hidden_r1_kept_human,
+                    "popoverAndYellowHuman": turned_yellow and stayed_on_r1 and canceled_agree_on_r1 and exact_pdf_pages,
+                    "collapsibleAndSplitDiff": composer_collapsed and composer_expanded and side_by_side_in_float,
+                },
+            )
+            # B02: Task workspace modes across 1101/1366/1440/390, state preservation & Ctrl+K command palette
+            p.locator("#fontResetBtn").click()
+            mode_widths = {}
+            for vw, vh in [(1101, 768), (1366, 768), (1440, 900), (390, 844)]:
+                p.set_viewport_size({"width": vw, "height": vh})
+                p.wait_for_timeout(120)
+                mode_widths[str(vw)] = p.evaluate("""() => ({
+                  docWidth: document.documentElement.scrollWidth,
+                  editorW: Math.round(document.querySelector('#editorPane').getBoundingClientRect().width),
+                  sidebarVisible: getComputedStyle(document.querySelector('#sidebarPane')).display !== 'none',
+                  aiVisible: getComputedStyle(document.querySelector('#aiPane')).display !== 'none',
+                })""")
+            p.set_viewport_size({"width": 1366, "height": 768})
+            p.wait_for_timeout(100)
+            p.locator("#wsModeFullBtn").click()
+            full_recovered_1366 = p.evaluate("""() =>
+              ['#sidebarPane', '#editorPane', '#previewPane', '#aiPane'].every(
+                s => document.querySelector(s).getBoundingClientRect().width > 120
+              )
+            """)
+            p.set_viewport_size({"width": 1440, "height": 900})
+            p.wait_for_timeout(100)
+            long_draft = "\n".join(f"Draft line {idx} for B02 preservation check." for idx in range(90))
+            p.locator("#editor").fill(long_draft)
+            p.evaluate("""() => {
+              const ed = document.querySelector('#editor');
+              ed.focus();
+              ed.scrollTop = 420;
+              ed.setSelectionRange(25, 62);
+            }""")
+            snap_before = p.evaluate("""() => {
+              const ed = document.querySelector('#editor');
+              return [ed.value.length, ed.selectionStart, ed.selectionEnd, Math.round(ed.scrollTop), document.querySelector('#dirtyDot').classList.contains('dirty')];
+            }""")
+            for btn_id in ["#wsModeWritingBtn", "#wsModeReviewBtn", "#wsModeFigureBtn", "#wsModeSubBtn", "#wsModeFullBtn"]:
+                p.locator(btn_id).click()
+                p.wait_for_timeout(60)
+            snap_after = p.evaluate("""() => {
+              const ed = document.querySelector('#editor');
+              return [ed.value.length, ed.selectionStart, ed.selectionEnd, Math.round(ed.scrollTop), document.querySelector('#dirtyDot').classList.contains('dirty')];
+            }""")
+            p.keyboard.press("Control+k")
+            expect(p.locator("#commandPaletteModal")).to_be_visible()
+            p.locator("#cmdPaletteInput").fill("写作模式")
+            expect(p.locator("#cmdPaletteList .cmd-item")).to_have_count(1)
+            p.keyboard.press("Enter")
+            expect(p.locator("#commandPaletteModal")).to_be_hidden()
+            writing_via_cmd = not p.locator("#sidebarPane").is_visible() and not p.locator("#aiPane").is_visible()
+            p.keyboard.press("Control+k")
+            expect(p.locator("#commandPaletteModal")).to_be_visible()
+            recent_shown = "最近任务" in p.locator("#cmdPaletteList").inner_text()
+            p.keyboard.press("Escape")
+            expect(p.locator("#commandPaletteModal")).to_be_hidden()
+            p.locator("#wsModeFullBtn").click()
+            p.locator("#tabPdf").click()
+            p.locator("#aiTabReview").click()
+            log(
+                "workspace_modes_b02",
+                {
+                    "noOverflow": all(
+                        mode_widths[str(w)]["docWidth"] <= w + 1 for w in [1101, 1366, 1440, 390]
+                    ),
+                    "editor1366Ge560": mode_widths["1366"]["editorW"] >= 560,
+                    "editor1101Expanded": mode_widths["1101"]["editorW"] >= 480,
+                    "full1440FourCols": mode_widths["1440"]["sidebarVisible"] and mode_widths["1440"]["aiVisible"],
+                    "fullRecoveredAt1366": full_recovered_1366,
+                    "preservedState": (
+                        snap_before[:3] == snap_after[:3]
+                        and abs(snap_before[3] - snap_after[3]) <= 4
+                        and snap_before[4] is True
+                        and snap_after[4] is True
+                    ),
+                    "commandPaletteAndRecent": writing_via_cmd and recent_shown,
+                },
+            )
+            # B04: Review queue filters (risk/file/reason), regenerate zero-disk-write, pre-write preview cancel & double-click mutex
+            b_orig_disk = b.read_bytes()
+            p.locator("#editor").fill(b_orig_disk.decode("utf-8"))
+            expect(p.locator("#dirtyDot")).not_to_have_class(re.compile("dirty-dot dirty"))
+            b04_writes = []
+            b04_iter_calls = []
+
+            def b04_full_task(route):
+                route.fulfill(
+                    json={
+                        "task": {
+                            "id": "b04-task",
+                            "kind": "full-review",
+                            "status": "completed",
+                            "workspaceId": route.request.headers["x-pa-workspace"],
+                            "result": {
+                                "summary": "B04 queue test",
+                                "items": [
+                                    {
+                                        "id": "b04-safe",
+                                        "targetTexFile": "main.tex",
+                                        "category": "学术表达",
+                                        "issue": "精简动词",
+                                        "originalLatex": "Main Beta",
+                                        "proposedLatex": "Refined Beta",
+                                    },
+                                    {
+                                        "id": "b04-risk",
+                                        "targetTexFile": "second.tex",
+                                        "category": "数据结论",
+                                        "issue": "改写对比句",
+                                        "originalLatex": "A scored 91 and B scored 83.",
+                                        "proposedLatex": "A scored 83 and B scored 91.",
+                                    },
+                                ],
+                            },
+                        }
+                    }
+                )
+
+            def b04_batch_iter_fail(route):
+                b04_iter_calls.append("batch")
+                route.fulfill(status=500, json={"error": "simulated iterate failure"})
+
+            def b04_item_iter(route):
+                b04_iter_calls.append("single")
+                route.fulfill(
+                    json={
+                        "ok": True,
+                        "proposedLatex": "A scored 91 while B scored 83.",
+                        "issue": "已保留原始分数归属",
+                        "authorReply": "已修正数值归属",
+                    }
+                )
+
+            def b04_batch_replace(route):
+                b04_writes.append(route.request.post_data_json)
+                time.sleep(0.12)
+                route.fulfill(
+                    json={
+                        "ok": True,
+                        "appliedIds": ["b04-safe"],
+                        "touchedFiles": ["main.tex"],
+                        "failed": [],
+                        "versions": {},
+                    }
+                )
+
+            p.route("**/api/ai/full-review", lambda r: r.fulfill(json={"ok": True, "taskId": "b04-task"}))
+            p.route("**/api/tasks/detail?id=b04-task", b04_full_task)
+            p.route("**/api/ai/review-batch-iterate", b04_batch_iter_fail)
+            p.route("**/api/ai/review-item-iterate", b04_item_iter)
+            p.route("**/api/file/batch-replace", b04_batch_replace)
+            p.route("**/api/compile", lambda r: r.fulfill(json={"success": True, "errors": [], "warnings": []}))
+
+            p.locator("#aiTabReview").click()
+            p.locator("#frStartBtn").click()
+            expect(p.locator("#frList .fr-item")).to_have_count(2, timeout=15000)
+
+            p.locator("#frFilterRisk").select_option("risk")
+            expect(p.locator("#frList .fr-item")).to_have_count(1)
+            p.locator("#frFilterRisk").select_option("safe")
+            expect(p.locator("#frList .fr-item")).to_have_count(1)
+            p.locator("#frFilterRisk").select_option("all")
+            p.locator("#frFilterFile").select_option("second.tex")
+            expect(p.locator("#frList .fr-item")).to_have_count(1)
+            p.locator("#frFilterFile").select_option("all")
+            p.locator("#frFilterReason").select_option("学术表达")
+            expect(p.locator("#frList .fr-item")).to_have_count(1)
+            p.locator("#frFilterReason").select_option("all")
+            filters_ok = p.locator("#frList .fr-item").count() == 2
+
+            # Agree item 0, put note on item 1 -> regenerate & Ctrl+Enter & single regen must NOT touch disk
+            p.locator('#frList .fr-item[data-review-idx="0"] [data-dec="agree"]').click()
+            p.locator('#frList .fr-item[data-review-idx="1"] [data-dec="note"]').click()
+            p.locator('#frList .fr-item[data-review-idx="1"] .fr-fb-ta').fill("保留原始分数归属")
+            target_bar_shown = "main.tex (1 处)" in p.locator("#frWriteTargetBar").inner_text()
+
+            p.locator("#frIterGlobalBtn").click()
+            p.wait_for_timeout(180)
+            p.locator("#frFollowupInput").focus()
+            p.locator("#frFollowupInput").fill("保持学术简洁")
+            p.keyboard.press("Control+Enter")
+            p.wait_for_timeout(180)
+            p.locator('#frList .fr-item[data-review-idx="1"] .fr-regen-item').click()
+            p.wait_for_timeout(180)
+            regen_no_disk_write = (
+                len(b04_writes) == 0
+                and b.read_bytes() == b_orig_disk
+                and b04_iter_calls == ["batch", "batch", "single"]
+                and p.locator("#frList .fr-item").count() == 2
+            )
+
+            # Pre-write preview -> cancel leaves disk untouched
+            p.locator("#frPreviewWriteBtn").click()
+            preview_dlg = p.locator("dialog.review-dialog")
+            expect(preview_dlg).to_be_visible()
+            preview_has_target_and_diff = (
+                "main.tex" in preview_dlg.inner_text()
+                and "Refined Beta" in preview_dlg.locator("textarea").nth(1).input_value()
+            )
+            p.keyboard.press("Escape")
+            expect(preview_dlg).to_be_hidden()
+            expect(p.locator("#frApplySelectedBtn")).to_be_enabled()
+            cancel_no_write = len(b04_writes) == 0 and b.read_bytes() == b_orig_disk
+
+            # Double-click on Apply must write only once, leaving unagreed item 1 in queue
+            p.evaluate("""() => {
+              const btn = document.querySelector('#frApplySelectedBtn');
+              btn.click();
+              btn.click();
+            }""")
+            expect(p.locator("#frList .fr-item")).to_have_count(1, timeout=10000)
+            single_write_only = len(b04_writes) == 1
+
+            p.locator("#frSelectNoneBtn").click()
+            p.unroute("**/api/ai/full-review")
+            p.unroute("**/api/tasks/detail?id=b04-task")
+            p.unroute("**/api/ai/review-batch-iterate")
+            p.unroute("**/api/ai/review-item-iterate")
+            p.unroute("**/api/file/batch-replace")
+            p.unroute("**/api/compile")
+            log(
+                "review_queue_b04",
+                {
+                    "filtersOk": filters_ok,
+                    "targetBarShown": target_bar_shown,
+                    "regenAndFailedIterNoWrite": regen_no_disk_write,
+                    "previewAndCancelNoWrite": preview_has_target_and_diff and cancel_no_write,
+                    "doubleClickSingleWrite": single_write_only,
+                },
+            )
+            # B12-B15: Submission & Revision Workbench mounted on #wsModeSubBtn & #aiTabSubmission
+            p.locator("#wsModeSubBtn").click()
+            expect(p.locator("#aiSubmissionPanel")).to_be_visible()
+            expect(p.locator("#aiTabSubmission")).to_have_class(re.compile("active"))
+            p.locator("#subRunPreflightBtn").click()
+            expect(p.locator("#subPreflightList .sub-rule-card").first).to_be_visible(timeout=10000)
+            preflight_rendered = p.locator("#subPreflightList .sub-rule-card").count() >= 2
+
+            p.locator("#subTabBundleBtn").click()
+            expect(p.locator("#subViewBundle")).to_be_visible()
+            with p.expect_response("**/api/submission/bundle-plan"):
+                p.locator("#subPlanBundleBtn").click()
+            bundle_rendered = "SHA-256" in p.locator("#subBundleReportBox").inner_text()
+
+            p.locator("#subTabMaterialsBtn").click()
+            expect(p.locator("#subViewMaterials")).to_be_visible()
+            p.wait_for_timeout(200)
+            ai_started_unselected = p.locator("#subAiChoiceSelect").input_value() == "unselected"
+            p.locator("#subExtAiNameInput").fill("Claude Web")
+            with p.expect_response("**/api/submission/materials-save"):
+                p.locator("#subAddExtAiBtn").click()
+            ext_tool_listed = "Claude Web" in p.locator("#subExtAiList").inner_text()
+            p.locator("#subAiChoiceSelect").select_option("used_ai_disclosed")
+            p.locator("#subAiSignerInput").fill("Dr. Lin")
+            with p.expect_response("**/api/submission/materials-save") as ai_conf_resp:
+                p.locator("#subConfirmAiDeclBtn").click()
+            ai_confirmed_ok = ai_conf_resp.value.status == 200
+
+            p.locator("#subTabRevisionBtn").click()
+            expect(p.locator("#subViewRevision")).to_be_visible()
+            p.locator("#subRevLetterInput").fill("Reviewer #2:\n1. 请说明误差棒含义，并补充外部验证。")
+            with p.expect_response("**/api/submission/revision-import"):
+                p.locator("#subImportLetterBtn").click()
+            expect(p.locator('#subRevCommentsBox .sub-sq-box[data-sub-id="R2.1a"]')).to_be_visible()
+            expect(p.locator('#subRevCommentsBox .sub-sq-box[data-sub-id="R2.1b"]')).to_be_visible()
+            split_two_ok = p.locator("#subRevCommentsBox .sub-sq-box").count() == 2
+            with p.expect_response("**/api/submission/revision-item-save") as close_half_resp:
+                p.locator('#subRevCommentsBox .rev-close-comment-btn[data-close-cid="R2.1"]').click()
+            half_close_blocked = close_half_resp.value.status == 422
+
+            p.locator("#wsModeFullBtn").click()
+            p.locator("#aiTabReview").click()
+            log(
+                "submission_workbench_p1c",
+                {
+                    "preflightRendered": preflight_rendered,
+                    "bundleRendered": bundle_rendered,
+                    "aiStartedUnselected": ai_started_unselected,
+                    "extToolAndConfirmOk": ext_tool_listed and ai_confirmed_ok,
+                    "splitAndHalfBlocked": split_two_ok and half_close_blocked,
+                },
+            )
+
+            # P1D: Writing Quick Bar, B11 Evidence Panel, Venue-aware Single/Double-Blind Delivery & Submission Agent Assist
+            p.set_viewport_size({"width": 1366, "height": 820})
+            p.locator("#wsModeWritingBtn").click()
+            expect(p.locator("#writingQuickBar")).to_be_visible()
+            writing_ed_w = p.locator("#editorPane").bounding_box()["width"]
+            writing_wc_text = p.locator("#wqWordCountPill").inner_text()
+            p.locator("#wqEvidenceBtn").click()
+            expect(p.locator("#academicToolsModal")).to_be_visible()
+            expect(p.locator("#toolPanelEvidence")).to_be_visible()
+            b11_panel_visible = (
+                p.locator("#toolEvidenceSummaryBox").is_visible()
+                and p.locator("#toolEvidenceRefreshBtn").is_visible()
+            )
+            p.locator("#toolsCloseBtn").click()
+
+            p.locator("#wsModeSubBtn").click()
+            expect(p.locator("#aiSubmissionPanel")).to_be_visible()
+            role_bar_visible = p.locator("#inlineRoleSubmission").is_visible()
+            p.locator("#subTabBundleBtn").click()
+
+            def bind_venue(jid, expected_word, expected_checked):
+                p.locator("#subChangeVenueBtn").click()
+                expect(p.locator("#cfgJournalSelect")).to_be_enabled(timeout=8000)
+                p.locator("#cfgJournalSelect").select_option(jid)
+                p.locator("#cfgSubmissionStageSelect").select_option("initial")
+                with p.expect_response("**/api/submission/bundle-plan"):
+                    p.locator("#cfgBindJournalOnlyBtn").click()
+                p.locator("#cfgCloseBtn").click()
+                expect(p.locator("#subBundlePolicyBanner")).to_contain_text(expected_word, timeout=8000)
+                if expected_checked:
+                    expect(p.locator("#subAnonModeCheck")).to_be_checked(timeout=5000)
+                else:
+                    expect(p.locator("#subAnonModeCheck")).not_to_be_checked(timeout=5000)
+
+            bind_venue("ieee-tmi", "单盲", False)
+            tmi_anon_unchecked = not p.locator("#subAnonModeCheck").is_checked()
+            tmi_policy_text = p.locator("#subBundlePolicyBanner").inner_text()
+            bind_venue("cvpr", "双盲", True)
+            cvpr_anon_checked = p.locator("#subAnonModeCheck").is_checked()
+
+            def mock_sub_ai(route):
+                body = route.request.post_data_json or {}
+                route.fulfill(
+                    json={
+                        "ok": True,
+                        "task": body.get("task", "draft_material"),
+                        "draftText": "Dear Editor,\nWe submit our manuscript for consideration.\nSincerely,\n[Author Name]",
+                        "suggestedFileName": "cover_letter.md",
+                        "modelLabel": "Codex · default",
+                        "agent": "codex",
+                    }
+                )
+
+            p.route("**/api/submission/ai-assist", mock_sub_ai)
+            p.locator("#subTabMaterialsBtn").click()
+            with p.expect_response("**/api/submission/ai-assist"):
+                p.locator("#subAiDraftCoverBtn").click()
+            expect(p.locator("#subAiMaterialDraftBox .sub-ai-draft-ta")).to_be_visible()
+            draft_shown = "Dear Editor" in p.locator("#subAiMaterialDraftBox .sub-ai-draft-ta").input_value()
+            with p.expect_response("**/api/submission/material-write") as write_resp:
+                p.locator('#subAiMaterialDraftBox [data-save-mat-file="cover_letter.md"]').click()
+            saved_cover = write_resp.value.status == 200 and (B / "cover_letter.md").exists()
+            p.unroute("**/api/submission/ai-assist", mock_sub_ai)
+            p.locator("#wsModeFullBtn").click()
+            p.locator("#aiTabReview").click()
+            log(
+                "writing_submission_ai_p1d",
+                {
+                    "writingBarAndWidthOk": writing_ed_w >= 560 and "词" in writing_wc_text,
+                    "b11EvidencePanelVisible": b11_panel_visible,
+                    "submissionRoleBarVisible": role_bar_visible,
+                    "tmiSingleBlindUnchecked": tmi_anon_unchecked and "单盲" in tmi_policy_text,
+                    "cvprDoubleBlindChecked": cvpr_anon_checked,
+                    "aiDraftAndSaveCoverOk": draft_shown and saved_cover,
+                },
+            )
+
+            # B16: Separate Single-Char Typing vs Full 5,000-Line Replacement Benchmarks (median / P95 / max)
+            perf_src = "\n".join(
+                rf"第 {i:04d} 行。We compare method A with B at $\alpha=0.05$ in the same test set."
+                for i in range(5000)
+            )
+            ed_loc = p.locator("#editor")
+            ed_loc.focus()
+            ed_loc.evaluate(
+                """(ed, s) => {
+                  ed.value = s;
+                  ed.setSelectionRange(s.length, s.length);
+                  ed.dispatchEvent(new Event('input', { bubbles: true }));
+                  ed.scrollTop = ed.scrollHeight;
+                  window.__b16Single = [];
+                  let t0 = 0;
+                  ed.__b16Before = () => { t0 = performance.now(); };
+                  ed.__b16Input = (ev) => {
+                    if (!t0 || !ev.isTrusted || ev.data !== 'x') return;
+                    const begun = t0;
+                    window.__b16Done = new Promise(resolve => {
+                      requestAnimationFrame(() => requestAnimationFrame(() => {
+                        window.__b16Single.push(Math.round((performance.now() - begun) * 10) / 10);
+                        resolve(true);
+                      }));
+                    });
+                  };
+                  ed.addEventListener('beforeinput', ed.__b16Before, { capture: true });
+                  ed.addEventListener('input', ed.__b16Input);
+                }""",
+                perf_src,
+            )
+            p.wait_for_timeout(300)
+            for _ in range(25):
+                p.keyboard.insert_text("x")
+                assert p.evaluate("window.__b16Done") is True
+            single_vals = sorted(p.evaluate("window.__b16Single")[5:])
+            bottom_gutter_has_5000 = "5000" in p.locator("#lineGutter").inner_text()
+            full_vals = sorted(
+                ed_loc.evaluate(
+                    r"""async (ed, src) => {
+                      ed.removeEventListener('beforeinput', ed.__b16Before, { capture: true });
+                      ed.removeEventListener('input', ed.__b16Input);
+                      const frame = () => new Promise(r => requestAnimationFrame(r));
+                      const rows = [];
+                      for (let i = 0; i < 8; i++) {
+                        const next = src.split('\n').map(l => String.fromCharCode(65 + i) + ' ' + l).join('\n');
+                        await frame();
+                        const t = performance.now();
+                        ed.value = next;
+                        ed.setSelectionRange(0, 0);
+                        ed.scrollTop = 0;
+                        ed.dispatchEvent(new Event('input', { bubbles: true }));
+                        await frame();
+                        await frame();
+                        if (i > 0) rows.push(Math.round((performance.now() - t) * 10) / 10);
+                      }
+                      return rows;
+                    }""",
+                    perf_src,
+                )
+            )
+            top_gutter_has_1 = "1" in p.locator("#lineGutter").inner_text()
+            def pct_summary(arr):
+                n = len(arr)
+                p95_idx = min(n - 1, max(0, int(n * 0.95) - (1 if n * 0.95 == int(n * 0.95) else 0)))
+                return {
+                    "n": n,
+                    "medianMs": arr[n // 2],
+                    "p95Ms": arr[p95_idx],
+                    "maxMs": arr[-1],
+                }
+            log(
+                "perf_b16",
+                {
+                    "singleChar": pct_summary(single_vals),
+                    "fullReplace": pct_summary(full_vals),
+                    "gutterSynced": bottom_gutter_has_5000 and top_gutter_has_1,
+                },
+            )
+
+            # P2 Extended Capabilities UI (C01-C08 inside #academicToolsModal -> #toolPanelP2)
+            p.locator("#openToolsBtn").click()
+            expect(p.locator("#academicToolsModal")).to_be_visible()
+            p.locator('#toolsTabSeg [data-ttab="p2"]').click()
+            expect(p.locator("#toolPanelP2")).to_be_visible()
+
+            # C01 Zotero offline CSL-JSON fallback compare
+            p.locator("#p2ZoteroFormatSelect").select_option("csl-json")
+            p.locator("#p2ZoteroFallbackInput").fill(
+                '[{"id":"zot1","type":"article-journal","title":"P2 UI Test Paper","author":[{"given":"Ada","family":"Lovelace"}],"issued":{"date-parts":[[2026]]},"DOI":"10.1000/p2.ui.1"}]'
+            )
+            with p.expect_response("**/api/p2/zotero/compare"):
+                p.locator("#p2ZoteroCompareBtn").click()
+            expect(p.locator("#p2ZoteroResultBox")).to_contain_text("P2 UI Test Paper")
+            p2_zotero_ok = "新条目 1" in p.locator("#p2ZoteroResultBox").inner_text()
+
+            # C04 Study Checklist loads ONLY CLAIM items
+            p.locator('#p2SubTabSeg [data-p2tab="checklist"]').click()
+            expect(p.locator("#p2ChecklistItemsBox")).to_contain_text("CLAIM-1", timeout=8000)
+            cl_text = p.locator("#p2ChecklistItemsBox").inner_text()
+            p2_checklist_ok = "CLAIM-7" in cl_text and "PRISMA-1" not in cl_text
+
+            # C05 Collaborator offline packet export
+            p.locator('#p2SubTabSeg [data-p2tab="collab"]').click()
+            with p.expect_response("**/api/p2/collab/export"):
+                p.locator("#p2CollabExportBtn").click()
+            expect(p.locator("#p2CollabSummaryBox")).to_contain_text("已导出审阅包 1 份", timeout=8000)
+            p2_collab_ok = True
+
+            # C07 Multi-venue comparison
+            p.locator('#p2SubTabSeg [data-p2tab="venues"]').click()
+            p.wait_for_timeout(200)
+            with p.expect_response("**/api/p2/venues/compare"):
+                p.locator("#p2VenueCompareBtn").click()
+            expect(p.locator("#p2VenueResultBox")).to_contain_text("转投差异", timeout=8000)
+            venue_text = p.locator("#p2VenueResultBox").inner_text()
+            p2_venues_ok = "不作猜测" in venue_text and "转投差异" in venue_text
+
+            # C08 Proof check (dropped minus + author order) & Read-only archive
+            p.locator('#p2SubTabSeg [data-p2tab="proof"]').click()
+            p.locator("#p2ProofAcceptedInput").fill("Authors: Alice Chen, Bob Wu\nBias was -0.15 mm.")
+            p.locator("#p2ProofPublisherInput").fill("Authors: Bob Wu, Alice Chen\nBias was 0.15 mm.")
+            with p.expect_response("**/api/p2/proof/compare"):
+                p.locator("#p2ProofCompareBtn").click()
+            expect(p.locator("#p2ProofResultBox")).to_contain_text("负号丢失 1", timeout=8000)
+            proof_text = p.locator("#p2ProofResultBox").inner_text()
+            p2_proof_ok = "作者顺序 1" in proof_text and "绝不" in proof_text
+
+            p.locator("#p2ArchiveVenueInput").fill("IEEE TMI")
+            with p.expect_response("**/api/p2/archive/create"):
+                p.locator("#p2ArchiveCreateBtn").click()
+            expect(p.locator("#p2ArchiveStatusBox")).to_contain_text("已生成只读研究归档", timeout=8000)
+            p2_archive_ok = True
+            p.locator("#toolsCloseBtn").click()
+            log(
+                "p2_workbench",
+                {
+                    "zoteroOk": p2_zotero_ok,
+                    "checklistOk": p2_checklist_ok,
+                    "collabOk": p2_collab_ok,
+                    "venuesOk": p2_venues_ok,
+                    "proofAndArchiveOk": p2_proof_ok and p2_archive_ok,
+                },
+            )
             p.evaluate("""()=>{
               const baseFetch=window.fetch.bind(window);
               window.fetch=async(...args)=>{
@@ -1046,6 +1693,40 @@ try:
             p.unroute("**/api/figure/apply-annotations", mock_plan)
             p.unroute("**/api/illustrator/*", mock_step)
             p.locator("#tabPdf").click()
+            ed = p.locator("#editor")
+            saved_before_tab = ed.input_value()
+            sample_lines = "Line alpha\nLine beta\nLine gamma"
+            ed.fill(sample_lines)
+            ed.focus()
+            ed.evaluate("el => el.setSelectionRange(5, 19)")
+            p.keyboard.press("Tab")
+            after_indent = ed.input_value()
+            p.keyboard.press("Shift+Tab")
+            after_outdent = ed.input_value()
+            p.keyboard.press("Tab")
+            p.keyboard.press("Control+z")
+            after_undo = ed.input_value()
+            ed.evaluate("el => { el.setSelectionRange(0, 4); el.dispatchEvent(new CompositionEvent('compositionstart')); }")
+            p.keyboard.press("Tab")
+            during_ime = ed.input_value()
+            ed.evaluate("el => el.dispatchEvent(new CompositionEvent('compositionend'))")
+            p.keyboard.press("Escape")
+            p.keyboard.press("Shift+Tab")
+            escaped_editor = ed.evaluate("el => document.activeElement !== el")
+            ed.focus()
+            p.keyboard.press("F6")
+            reached_compile = p.locator("#compileBtn").evaluate("el => document.activeElement === el")
+            log(
+                "editor_tab",
+                {
+                    "indented": after_indent == "  Line alpha\n  Line beta\nLine gamma",
+                    "outdented": after_outdent == sample_lines,
+                    "singleUndo": after_undo == sample_lines,
+                    "imeProtected": during_ime == sample_lines,
+                    "escapedEditor": escaped_editor,
+                    "reachedCompile": reached_compile,
+                },
+            )
             p.locator("#editor").fill("DRAFT-A")
             navigate(p, "chap.tex")
             log(

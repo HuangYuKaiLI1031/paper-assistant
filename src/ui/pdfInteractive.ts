@@ -23,18 +23,34 @@ export interface PdfWordBox {
   join?: "tight" | "dehyphenate";
 }
 
+export type PdfColumnMode = "auto" | "single" | "two_column";
+
+export interface PdfPageLayoutMeta {
+  layoutKind: "single_column" | "two_column" | "sparse_two_column" | "mixed_spanning";
+  confidence: "high" | "medium" | "low";
+  columnGap?: number;
+  note?: string;
+}
+
 export interface PdfPageLayout {
   page: number;
   width: number;
   height: number;
   words: PdfWordBox[];
   fullText: string;
+  layoutMeta?: PdfPageLayoutMeta;
 }
 
 export interface PdfDocumentLayout {
   cacheKey: string;
   pageCount: number;
   pages: PdfPageLayout[];
+  columnMode?: PdfColumnMode;
+  layoutSummary?: {
+    detectedMode: "single_column" | "two_column" | "mixed";
+    sparseTwoColumnPages: number[];
+    lowConfidencePages: number[];
+  };
 }
 
 const CACHE_ROOT = path.join(os.tmpdir(), "paper-assistant-pdf-cache");
@@ -82,36 +98,59 @@ export function getPdfCacheKey(pdfAbsPath: string): string {
     .slice(0, 20);
 }
 
-export async function extractPdfLayout(pdfAbsPath: string): Promise<PdfDocumentLayout> {
+export async function extractPdfLayout(
+  pdfAbsPath: string,
+  columnMode: PdfColumnMode = "auto",
+): Promise<PdfDocumentLayout> {
   if (!existsSync(pdfAbsPath)) {
     throw new Error(`PDF not found: ${pdfAbsPath}`);
   }
   const cacheKey = getPdfCacheKey(pdfAbsPath);
-  const cached = layoutMemoryCache.get(cacheKey);
+  const memKey = `${cacheKey}:${columnMode}`;
+  const cached = layoutMemoryCache.get(memKey);
   if (cached && Date.now() - cached.time < ttl) return cached.layout;
-  const pending = layoutPending.get(cacheKey);
+  const pending = layoutPending.get(memKey);
   if (pending) return pending;
-  const run = extract(pdfAbsPath, cacheKey).finally(() => layoutPending.delete(cacheKey));
-  layoutPending.set(cacheKey, run);
+  const run = extract(pdfAbsPath, cacheKey, memKey, columnMode).finally(() => layoutPending.delete(memKey));
+  layoutPending.set(memKey, run);
   return run;
 }
-async function extract(pdfAbsPath: string, cacheKey: string) {
+async function extract(pdfAbsPath: string, cacheKey: string, memKey: string, columnMode: PdfColumnMode) {
   const { stdout } = await execFileAsync("pdftotext", ["-bbox-layout", pdfAbsPath, "-"], {
     maxBuffer: 40 * 1024 * 1024,
     timeout: 45_000,
     windowsHide: true,
   });
 
-  const pages = parsePdfPages(stdout);
+  const pages = parsePdfPages(stdout, { columnMode });
+  const sparseTwoColumnPages = pages
+    .filter((p) => p.layoutMeta?.layoutKind === "sparse_two_column")
+    .map((p) => p.page);
+  const lowConfidencePages = pages.filter((p) => p.layoutMeta?.confidence === "low").map((p) => p.page);
+  const twoColCount = pages.filter(
+    (p) =>
+      p.layoutMeta?.layoutKind === "two_column" ||
+      p.layoutMeta?.layoutKind === "sparse_two_column" ||
+      p.layoutMeta?.layoutKind === "mixed_spanning",
+  ).length;
+  const detectedMode =
+    twoColCount === 0 ? "single_column" : twoColCount === pages.length ? "two_column" : "mixed";
+
   const docLayout: PdfDocumentLayout = {
     cacheKey,
     pageCount: pages.length,
     pages,
+    columnMode,
+    layoutSummary: {
+      detectedMode,
+      sparseTwoColumnPages,
+      lowConfidencePages,
+    },
   };
 
   verify(pdfAbsPath, cacheKey);
   const bytes = pages.reduce((sum, p) => sum + p.words.length * 220 + p.fullText.length * 4, 0);
-  layoutMemoryCache.set(cacheKey, { layout: docLayout, bytes, time: Date.now() });
+  layoutMemoryCache.set(memKey, { layout: docLayout, bytes, time: Date.now() });
   let total = Array.from(layoutMemoryCache.values()).reduce((sum, item) => sum + item.bytes, 0);
   for (const [key, record] of layoutMemoryCache) {
     if (total > 64 * 1024 ** 2 || layoutMemoryCache.size > 20 || Date.now() - record.time > ttl) {

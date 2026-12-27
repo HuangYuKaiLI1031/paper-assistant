@@ -7,6 +7,7 @@ import type { CompileLatexInput } from "../../tools/compileLatex.js";
 import { loadPaperProjectConfig } from "../configManager.js";
 import { getPaperGitOverview, commitPaperVersion } from "../gitVersion.js";
 import { planPreamble, wrapReplacementInHighlightMacro } from "../revisionHighlight.js";
+import { analyzeFactChanges } from "../suggestionAlignment.js";
 
 const change = z.object({
   id: z.string().min(1),
@@ -21,16 +22,6 @@ const change = z.object({
 });
 type Change = z.infer<typeof change>;
 type Span = { start: number; end: number; replacement: string; id: string };
-
-function anchors(s: string) {
-  return (
-    s.match(
-      /\\(?:\w*cite\w*|label|(?:eq|auto|c|C)?ref)\*?(?:\[[^\]]*\])*\{[^}]*\}|[-+]?\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?/g,
-    ) ?? []
-  )
-    .sort()
-    .join("\n");
-}
 
 function locate(text: string, item: Change, highlight: boolean, round: number) {
   const orig = item.originalLatex.replace(/\r\n/g, "\n");
@@ -56,7 +47,9 @@ export async function applyChanges(root: string, body: Record<string, unknown>, 
   const highlighted = (body.highlightChange ?? cfg.revisionHighlight.markNewEdits) === true;
   const ids = new Set<string>(),
     failed: Array<{ id: string; index: number; error: string }> = [],
-    sensitive: string[] = [];
+    sensitive: string[] = [],
+    structural: Array<{ id: string; error: string }> = [],
+    reasonsByItem: Record<string, string[]> = {};
   const grouped = new Map<string, { raw: string; spans: Span[]; rel: string }>();
   const round = Number.isSafeInteger(body.round) ? Number(body.round) : 1;
   for (const [index, item] of input.entries()) {
@@ -79,7 +72,13 @@ export async function applyChanges(root: string, body: Record<string, unknown>, 
       const span = locate(group.raw.replace(/\r\n/g, "\n"), it, highlighted, round);
       if (group.spans.some((s) => s.start < span.end && s.end > span.start))
         throw new AppError(409, "多处修改区间重叠");
-      if (anchors(it.originalLatex) !== anchors(it.replacementLatex)) sensitive.push(id);
+      const fact = analyzeFactChanges(it.originalLatex, it.replacementLatex);
+      if (fact.structuralError) {
+        structural.push({ id, error: fact.structuralError });
+      } else if (!fact.ok) {
+        sensitive.push(id);
+        reasonsByItem[id] = fact.reasons;
+      }
       group.spans.push(span);
       grouped.set(file, group);
     } catch (error) {
@@ -93,8 +92,18 @@ export async function applyChanges(root: string, body: Record<string, unknown>, 
         failed.push({ id: String(item?.id ?? index), index, error: "同批存在冲突，尚未执行" });
     throw new AppError(409, failed[0].error, { failed, appliedIds: [] });
   }
-  if (sensitive.length && body.confirmAnchors !== true)
-    throw new AppError(422, "修改涉及数值、引文或标签，请核对并明确确认", { sensitive });
+  if (structural.length) {
+    throw new AppError(422, `${structural[0].error}，请先修复 TeX 结构后再写入`, {
+      structural,
+    });
+  }
+  if (sensitive.length && body.confirmAnchors !== true) {
+    const uniqueReasons = [...new Set(Object.values(reasonsByItem).flat())];
+    throw new AppError(422, `修改涉及关键科研事实（${uniqueReasons.join("、")}），请核对并明确确认`, {
+      sensitive,
+      reasonsByItem,
+    });
+  }
   const edits: Edit[] = [];
   for (const [file, g] of grouped) {
     let data = g.raw.replace(/\r\n/g, "\n");
@@ -128,7 +137,11 @@ export async function applyChanges(root: string, body: Record<string, unknown>, 
   const autoGit = body.autoGitCommit === true;
   const git = autoGit ? await getPaperGitOverview(root, 3) : null;
   const backupDir = publish(edits, "论文修订 R" + round, { paperDir: root });
-  let gitCommittedHash: string | undefined, warning: string | undefined;
+  const backupId = backupDir ? path.basename(backupDir) : undefined;
+  let gitCommittedHash: string | undefined,
+    warning: string | undefined,
+    gitError: string | undefined,
+    gitStatus: "committed" | "failed" | "skipped" = "skipped";
   if (git?.initialized) {
     try {
       const post = await commitPaperVersion({
@@ -137,9 +150,14 @@ export async function applyChanges(root: string, body: Record<string, unknown>, 
         files: touchedFiles,
       });
       gitCommittedHash = post.hash;
+      gitStatus = "committed";
     } catch (e) {
-      warning = "已写入文件，但未能记录 Git 版本。" + String(e);
+      gitStatus = "failed";
+      gitError = e instanceof Error ? e.message : String(e);
+      warning = "已写入文件，但未能记录 Git 版本。" + gitError;
     }
+  } else if (autoGit) {
+    gitStatus = "skipped";
   }
   return {
     ok: true,
@@ -148,9 +166,77 @@ export async function applyChanges(root: string, body: Record<string, unknown>, 
     appliedIds: [...ids],
     failed,
     touchedFiles,
+    gitStatus,
     gitCommittedHash,
+    gitError,
     warning,
     backupDir,
+    backupId,
     versions: Object.fromEntries(edits.map((e, i) => [touchedFiles[i], versionOf(e.data!)])),
+  };
+}
+
+export async function undoBatchChanges(root: string, backupId: string) {
+  if (!/^\d+-[0-9a-f-]+$/i.test(backupId)) throw new AppError(400, "无效的批次备份标识");
+  const backupDir = resolveUnder(root, path.join("tmp", "backups", backupId), true);
+  const manifestFile = path.join(backupDir, "manifest.json");
+  if (!existsSync(manifestFile) || !statSync(manifestFile).isFile()) {
+    throw new AppError(404, "未找到该批次的备份清单，无法自动撤销");
+  }
+  let manifest: {
+    reason?: string;
+    files?: Array<{
+      index: number;
+      file: string;
+      stored?: string;
+      before: string | null;
+      after: string | null;
+    }>;
+  };
+  try {
+    manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
+  } catch {
+    throw new AppError(409, "备份清单损坏，请人工核对文件");
+  }
+  if (!Array.isArray(manifest.files) || !manifest.files.length) {
+    throw new AppError(409, "备份清单中没有可恢复的文件");
+  }
+
+  const inverse: Edit[] = [];
+  const restoredFiles: string[] = [];
+  const versions: Record<string, string> = {};
+
+  for (const entry of manifest.files) {
+    const rel = path.relative(root, entry.file).replace(/\\/g, "/");
+    const target = resolveUnder(root, rel);
+    const currentRaw = existsSync(target) && statSync(target).isFile() ? readFileSync(target) : null;
+    const currentVer = currentRaw ? versionOf(currentRaw) : null;
+    if (currentVer !== entry.after) {
+      throw new AppError(409, `${rel} 在本批写入后已有新修改，已停止自动撤销，请对比后再处理`);
+    }
+    if (entry.before === null) {
+      inverse.push({ file: target, before: currentVer, data: null });
+    } else {
+      if (!entry.stored) throw new AppError(409, `${rel} 缺少原始备份内容`);
+      const storedPath = resolveUnder(backupDir, entry.stored, true);
+      if (!existsSync(storedPath) || !statSync(storedPath).isFile()) {
+        throw new AppError(409, `${rel} 的备份文件已缺失`);
+      }
+      const prevBytes = readFileSync(storedPath);
+      if (versionOf(prevBytes) !== entry.before) {
+        throw new AppError(409, `${rel} 的备份摘要校验不一致`);
+      }
+      inverse.push({ file: target, before: currentVer, data: prevBytes });
+      versions[rel] = entry.before;
+    }
+    restoredFiles.push(rel);
+  }
+
+  publish(inverse, "撤销批次修改 " + backupId, { paperDir: root });
+  return {
+    ok: true,
+    backupId,
+    restoredFiles,
+    versions,
   };
 }

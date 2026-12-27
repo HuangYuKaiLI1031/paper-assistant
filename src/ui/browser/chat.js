@@ -29,12 +29,175 @@ function setAiStateBadge(st) {
 }
 
 function toggleAiPane(forceVal) {
-  layout.showAi = typeof forceVal === "boolean" ? forceVal : !layout.showAi;
+  const cur = getEffectivePaneVisibility().showAi;
+  promoteAutoLayoutToCustom();
+  layout.showAi = typeof forceVal === "boolean" ? forceVal : !cur;
   applyLayout();
 }
 $("toggleAiBtn").onclick = () => toggleAiPane();
 $("hideAiBtn").onclick = () => toggleAiPane(false);
 $("aiFabBtn").onclick = () => toggleAiPane(true);
+
+$("floatAiBtn").onclick = () => {
+  promoteAutoLayoutToCustom();
+  layout.aiFloating = !layout.aiFloating;
+  if (!layout.aiFloating) layout.aiMaximized = false;
+  layout.showAi = true;
+  applyLayout();
+  updateLineNumbers();
+  showToast(
+    layout.aiFloating
+      ? "已切换为自由浮动助手窗（拖动标题栏可移动，拖拽四边或四角可放大缩放）"
+      : "已将助手窗口停靠回右侧默认边栏",
+    "ok",
+    2600,
+  );
+};
+
+$("maxAiFloatBtn").onclick = () => {
+  if (!layout.aiFloating) layout.aiFloating = true;
+  layout.aiMaximized = !layout.aiMaximized;
+  applyLayout();
+};
+
+// Free drag & 8-direction resize for floating AI assistant window
+(() => {
+  const pane = $("aiPane");
+  const hdr = $("aiPaneHeader");
+  let dragCtx = null;
+  let resizeCtx = null;
+
+  hdr.addEventListener("dblclick", (e) => {
+    if (!pane.classList.contains("is-floating") || e.target.closest("button, select, input")) return;
+    layout.aiMaximized = !layout.aiMaximized;
+    applyLayout();
+  });
+
+  hdr.addEventListener("pointerdown", (e) => {
+    if (
+      e.button !== 0 ||
+      !pane.classList.contains("is-floating") ||
+      e.target.closest("button, select, input, a")
+    )
+      return;
+    if (layout.aiMaximized) {
+      const r = pane.getBoundingClientRect();
+      const ratioX = (e.clientX - r.left) / Math.max(1, r.width);
+      layout.aiMaximized = false;
+      const w = Math.max(360, Math.min(window.innerWidth - 24, Number(layout.aiFloatW) || 780));
+      layout.aiFloatX = Math.round(e.clientX - w * ratioX);
+      layout.aiFloatY = Math.max(8, Math.round(e.clientY - 20));
+      applyLayout();
+    }
+    const rect = pane.getBoundingClientRect();
+    dragCtx = {
+      id: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origL: rect.left,
+      origT: rect.top,
+      w: rect.width,
+    };
+    hdr.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+
+  hdr.addEventListener("pointermove", (e) => {
+    if (!dragCtx || e.pointerId !== dragCtx.id) return;
+    const nextL = Math.max(
+      8 - dragCtx.w + 140,
+      Math.min(window.innerWidth - 100, dragCtx.origL + (e.clientX - dragCtx.startX)),
+    );
+    const nextT = Math.max(
+      8,
+      Math.min(window.innerHeight - 64, dragCtx.origT + (e.clientY - dragCtx.startY)),
+    );
+    layout.aiFloatX = Math.round(nextL);
+    layout.aiFloatY = Math.round(nextT);
+    pane.style.left = layout.aiFloatX + "px";
+    pane.style.top = layout.aiFloatY + "px";
+  });
+
+  const endDrag = (e) => {
+    if (!dragCtx || e.pointerId !== dragCtx.id) return;
+    if (hdr.hasPointerCapture(e.pointerId)) hdr.releasePointerCapture(e.pointerId);
+    dragCtx = null;
+    saveLayout();
+  };
+  hdr.addEventListener("pointerup", endDrag);
+  hdr.addEventListener("pointercancel", endDrag);
+
+  pane.querySelectorAll(".ai-resize-handle").forEach((handle) => {
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || !pane.classList.contains("is-floating") || layout.aiMaximized) return;
+      const rect = pane.getBoundingClientRect();
+      resizeCtx = {
+        id: e.pointerId,
+        dir: handle.dataset.dir || "se",
+        startX: e.clientX,
+        startY: e.clientY,
+        origL: rect.left,
+        origT: rect.top,
+        origW: rect.width,
+        origH: rect.height,
+      };
+      handle.setPointerCapture(e.pointerId);
+      e.preventDefault();
+      e.stopPropagation();
+    });
+
+    handle.addEventListener("pointermove", (e) => {
+      if (!resizeCtx || e.pointerId !== resizeCtx.id) return;
+      const dx = e.clientX - resizeCtx.startX;
+      const dy = e.clientY - resizeCtx.startY;
+      const minW = 360;
+      const minH = 360;
+      const maxW = Math.max(minW, window.innerWidth - 16);
+      const maxH = Math.max(minH, window.innerHeight - 16);
+      let l = resizeCtx.origL;
+      let t = resizeCtx.origT;
+      let w = resizeCtx.origW;
+      let h = resizeCtx.origH;
+      if (resizeCtx.dir.includes("e")) {
+        w = Math.max(minW, Math.min(maxW, resizeCtx.origW + dx));
+      }
+      if (resizeCtx.dir.includes("s")) {
+        h = Math.max(minH, Math.min(maxH, resizeCtx.origH + dy));
+      }
+      if (resizeCtx.dir.includes("w")) {
+        const nextW = Math.max(minW, Math.min(maxW, resizeCtx.origW - dx));
+        l = resizeCtx.origL + (resizeCtx.origW - nextW);
+        w = nextW;
+      }
+      if (resizeCtx.dir.includes("n")) {
+        const nextH = Math.max(minH, Math.min(maxH, resizeCtx.origH - dy));
+        t = Math.max(8, resizeCtx.origT + (resizeCtx.origH - nextH));
+        h = nextH;
+      }
+      layout.aiFloatX = Math.round(l);
+      layout.aiFloatY = Math.round(t);
+      layout.aiFloatW = Math.round(w);
+      layout.aiFloatH = Math.round(h);
+      pane.style.left = layout.aiFloatX + "px";
+      pane.style.top = layout.aiFloatY + "px";
+      pane.style.width = layout.aiFloatW + "px";
+      pane.style.height = layout.aiFloatH + "px";
+    });
+
+    const endResize = (e) => {
+      if (!resizeCtx || e.pointerId !== resizeCtx.id) return;
+      if (handle.hasPointerCapture(e.pointerId)) handle.releasePointerCapture(e.pointerId);
+      resizeCtx = null;
+      saveLayout();
+    };
+    handle.addEventListener("pointerup", endResize);
+    handle.addEventListener("pointercancel", endResize);
+  });
+
+  window.addEventListener("resize", () => {
+    if (layout.aiFloating) applyLayout();
+  });
+})();
 
 function updateBindSessionBtnState() {
   const btn = $("bindSessionBtn");
@@ -135,8 +298,12 @@ function renderAiSelectors() {
 function renderAiFeed(scrollToBottom = true) {
   const feed = $("aiFeed");
   if (!aiState.activeSessionId) {
+    const offlineHint =
+      !aiState.installed?.length && !aiState.sessions?.length
+        ? "当前未检测到活跃的 Orca 运行时，本地离线编写、制表与 LaTeX 编译仍完全可用；启动 Orca 后点右上角刷新即可连接 AI。"
+        : "选择已有的 Orca 会话，或点击「新会话」开始。";
     feed.innerHTML =
-      '<div class="empty-hint"><strong>开始论文对话</strong>选择已有的 Orca 会话，或点击「新会话」开始。</div>';
+      '<div class="empty-hint"><strong>开始论文对话</strong>' + escapeHtml(offlineHint) + "</div>";
     return;
   }
   if (!aiState.entries.length) {

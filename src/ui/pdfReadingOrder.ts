@@ -1,4 +1,4 @@
-import type { PdfPageLayout, PdfWordBox } from "./pdfInteractive.js";
+import type { PdfColumnMode, PdfPageLayout, PdfPageLayoutMeta, PdfWordBox } from "./pdfInteractive.js";
 
 type Line = {
   words: PdfWordBox[];
@@ -147,18 +147,170 @@ function columnGap(lines: Line[], width: number, em: number) {
   return at;
 }
 
-function orderedLines(lines: Line[], width: number) {
+// Fallback column detector for sparse two-column pages (e.g., final page or
+// a column holding only 1-2 short lines next to a normal column, or after \newpage).
+function sparseColumnGap(lines: Line[], width: number, em: number, docPriorGap = 0) {
+  const candidates: number[] = [];
+  if (docPriorGap > width * 0.4 && docPriorGap < width * 0.6) candidates.push(docPriorGap);
+  for (let step = -8; step <= 8; step++) {
+    candidates.push(width * (0.5 + step / 160));
+  }
+  const minPieceWidth = Math.max(em * 1.4, width * 0.025);
+  let bestScore = 0;
+  let bestX = 0;
+  for (const x of candidates) {
+    let leftCount = 0;
+    let rightCount = 0;
+    let pureLeftCount = 0;
+    let pureRightCount = 0;
+    let maxLeftW = 0;
+    let maxRightW = 0;
+    let leftMinX = Infinity;
+    let rightMinX = Infinity;
+    let ay = Infinity;
+    let az = -Infinity;
+    let by = Infinity;
+    let bz = -Infinity;
+    const crossingYs: number[] = [];
+    for (const l of lines) {
+      const lw = l.right - l.x;
+      if (lw < minPieceWidth) continue;
+      if (l.right <= x - em * 0.25) {
+        if (l.x < x * 0.85) {
+          leftCount++;
+          pureLeftCount++;
+          maxLeftW = Math.max(maxLeftW, lw);
+          leftMinX = Math.min(leftMinX, l.x);
+          ay = Math.min(ay, l.y);
+          az = Math.max(az, l.y + l.h);
+        }
+        continue;
+      }
+      if (l.x >= x + em * 0.25) {
+        if (l.x < width * 0.86) {
+          rightCount++;
+          pureRightCount++;
+          maxRightW = Math.max(maxRightW, lw);
+          rightMinX = Math.min(rightMinX, l.x);
+          by = Math.min(by, l.y);
+          bz = Math.max(bz, l.y + l.h);
+        }
+        continue;
+      }
+      const idx = l.words.findIndex((w) => w.x >= x);
+      // When Poppler merges two columns into a single <line>, require the gutter gap
+      // to be genuinely wider than normal inter-word spaces on that same line.
+      let intraGap = 0;
+      let otherGaps: number[] = [];
+      if (idx > 0) {
+        intraGap = l.words[idx].x - (l.words[idx - 1].x + l.words[idx - 1].w);
+        for (let k = 1; k < l.words.length; k++) {
+          if (k === idx) continue;
+          const g = l.words[k].x - (l.words[k - 1].x + l.words[k - 1].w);
+          if (g > 0) otherGaps.push(g);
+        }
+      }
+      const typicalWordGap = otherGaps.length ? median(otherGaps) : em * 0.35;
+      if (
+        idx > 0 &&
+        l.words[idx - 1].x + l.words[idx - 1].w <= x - em * 0.32 &&
+        l.words[idx].x >= x + em * 0.32 &&
+        intraGap >= Math.max(em * 1.15, typicalWordGap * 1.9)
+      ) {
+        const endL = l.words[idx - 1].x + l.words[idx - 1].w;
+        const startR = l.words[idx].x;
+        if (endL - l.x >= minPieceWidth) {
+          leftCount++;
+          maxLeftW = Math.max(maxLeftW, endL - l.x);
+          leftMinX = Math.min(leftMinX, l.x);
+          ay = Math.min(ay, l.y);
+          az = Math.max(az, l.y + l.h);
+        }
+        if (l.right - startR >= minPieceWidth) {
+          rightCount++;
+          maxRightW = Math.max(maxRightW, l.right - startR);
+          rightMinX = Math.min(rightMinX, startR);
+          by = Math.min(by, l.y);
+          bz = Math.max(bz, l.y + l.h);
+        }
+      } else {
+        crossingYs.push(l.y + l.h / 2);
+      }
+    }
+    if (leftCount < 1 || rightCount < 1) continue;
+    if (!docPriorGap && leftCount + rightCount < 3) continue;
+    // Avoid hallucinating a sparse right column purely from a single split line on a single-column page
+    if (!docPriorGap && pureLeftCount === 0 && pureRightCount === 0) continue;
+    if (!docPriorGap && rightCount === 1 && pureRightCount === 0) continue;
+    // Left column must start in the left margin area; right column must start near the center gutter (not a right-aligned equation tag)
+    if (leftMinX > width * 0.3 || rightMinX > x + width * 0.16) continue;
+    // At least one side must have real prose width, and the sparser side must either be wide enough or backed by document prior / >=2 lines
+    const fullerW = Math.max(maxLeftW, maxRightW);
+    const sparserW = Math.min(maxLeftW, maxRightW);
+    if (fullerW < width * 0.18) continue;
+    if (!docPriorGap && sparserW < width * 0.08 && Math.min(leftCount, rightCount) < 2) continue;
+    // Columns must overlap vertically (or sit near the same top band)
+    if (Math.min(az, bz) < Math.max(ay, by) - em * 4.5) continue;
+    // No spanning single-column prose line inside the shared vertical band of the two columns
+    const bandTop = Math.min(ay, by) + em * 0.5;
+    const bandBot = Math.max(az, bz) - em * 0.5;
+    const bandCross = crossingYs.filter((cy) => cy >= bandTop && cy <= bandBot).length;
+    if (bandCross > 0) continue;
+    const centerPenalty = Math.abs(x - (docPriorGap || width * 0.5)) / width;
+    const score =
+      Math.min(leftCount, rightCount) * 4 +
+      Math.max(leftCount, rightCount) * 0.5 +
+      (docPriorGap && Math.abs(x - docPriorGap) < width * 0.02 ? 3 : 0) -
+      centerPenalty * 5;
+    if (score > bestScore) {
+      bestScore = score;
+      bestX = x;
+    }
+  }
+  return bestX;
+}
+
+function orderedLines(
+  lines: Line[],
+  width: number,
+  columnMode: PdfColumnMode = "auto",
+  docPriorGap = 0,
+): { lines: Line[]; layoutMeta: PdfPageLayoutMeta } {
   const em = median(lines.map((l) => l.h));
-  const gap = columnGap(lines, width, em);
+  let gap = 0;
+  let gapSource: "none" | "strong" | "sparse" | "forced" = "none";
+
+  if (columnMode === "single") {
+    gap = 0;
+    gapSource = "none";
+  } else {
+    const strong = columnGap(lines, width, em);
+    if (strong) {
+      gap = strong;
+      gapSource = "strong";
+    } else {
+      const sparse = sparseColumnGap(lines, width, em, docPriorGap);
+      if (sparse) {
+        gap = sparse;
+        gapSource = "sparse";
+      } else if (columnMode === "two_column") {
+        gap = docPriorGap || width * 0.5;
+        gapSource = "forced";
+      }
+    }
+  }
+
   const ordered: Line[] = [],
     left: Line[] = [],
     right: Line[] = [];
+  let spanningCount = 0;
+  let splitLineCount = 0;
   function flush() {
     for (const l of left) ordered.push(l);
     for (const l of right) ordered.push(l);
     left.length = right.length = 0;
   }
-  const rows = lines.sort((a, b) => a.y + a.h / 2 - (b.y + b.h / 2) || a.x - b.x);
+  const rows = [...lines].sort((a, b) => a.y + a.h / 2 - (b.y + b.h / 2) || a.x - b.x);
   for (const row of rows) {
     if (!gap) {
       ordered.push(row);
@@ -175,9 +327,11 @@ function orderedLines(lines: Line[], width: number) {
       row.words[i].x - row.words[i - 1].x - row.words[i - 1].w >= em * 0.77 &&
       row.words[i - 1].x + row.words[i - 1].w <= gap
     ) {
+      splitLineCount++;
       left.push(line(row.words.slice(0, i), row.block, 1));
       right.push(line(row.words.slice(i), row.block, 2));
     } else {
+      spanningCount++;
       flush();
       ordered.push(row);
     }
@@ -200,7 +354,40 @@ function orderedLines(lines: Line[], width: number) {
       );
     } else merged.push(row);
   }
-  return merged;
+
+  let layoutKind: PdfPageLayoutMeta["layoutKind"] = "single_column";
+  let confidence: PdfPageLayoutMeta["confidence"] = "high";
+  let note: string | undefined;
+
+  if (!gap) {
+    layoutKind = "single_column";
+    confidence = "high";
+  } else if (gapSource === "sparse") {
+    layoutKind = "sparse_two_column";
+    confidence = "medium";
+    note = "检测到稀疏双栏（单侧仅少量短行），已按左栏优先重排；如顺序与原版不符可切换单栏/双栏模式";
+  } else if (gapSource === "forced") {
+    layoutKind = "two_column";
+    confidence = "low";
+    note = "已按手动双栏优先重排，当前页未检测到明显中缝，请核对定位候选";
+  } else if (spanningCount > 0) {
+    layoutKind = "mixed_spanning";
+    confidence = spanningCount > 6 && splitLineCount === 0 ? "medium" : "high";
+    note = confidence === "medium" ? "包含跨栏图文/标题与双栏正文混排，建议定位时核对候选位置" : undefined;
+  } else {
+    layoutKind = "two_column";
+    confidence = "high";
+  }
+
+  return {
+    lines: merged,
+    layoutMeta: {
+      layoutKind,
+      confidence,
+      ...(gap ? { columnGap: round(gap) } : {}),
+      ...(note ? { note } : {}),
+    },
+  };
 }
 
 function edgeKey(l: Line, height: number) {
@@ -286,7 +473,8 @@ function joinType(
   return undefined;
 }
 
-export function parsePdfPages(xml: string): PdfPageLayout[] {
+export function parsePdfPages(xml: string, options?: { columnMode?: PdfColumnMode }): PdfPageLayout[] {
+  const columnMode: PdfColumnMode = options?.columnMode ?? "auto";
   const pages: PdfPageLayout[] = [];
   const raw: Line[][] = [];
   const edges = new Map<string, Set<number>>();
@@ -308,6 +496,17 @@ export function parsePdfPages(xml: string): PdfPageLayout[] {
       }
     }
   }
+
+  // First pass: estimate document-wide column gutter prior from strong two-column pages
+  const strongGaps: number[] = [];
+  for (const [i, p] of pages.entries()) {
+    const bodyOnly = raw[i].filter((row) => !((edges.get(edgeKey(row, p.height))?.size ?? 0) > 1));
+    const em = median(bodyOnly.map((l) => l.h));
+    const g = columnGap(bodyOnly, p.width, em);
+    if (g > 0) strongGaps.push(g / Math.max(1, p.width));
+  }
+  const docPriorRatio = strongGaps.length ? median([...strongGaps]) : 0;
+
   let prev: Line | undefined,
     last: PdfWordBox | undefined,
     lastPage = 0,
@@ -334,9 +533,16 @@ export function parsePdfPages(xml: string): PdfPageLayout[] {
         margins.push(row);
       } else body.push(row);
     }
+    const { lines: orderedBody, layoutMeta } = orderedLines(
+      body,
+      p.width,
+      columnMode,
+      docPriorRatio ? docPriorRatio * p.width : 0,
+    );
+    p.layoutMeta = layoutMeta;
     const lines = [
       ...margins.filter((l) => l.y < p.height / 2),
-      ...orderedLines(body, p.width),
+      ...orderedBody,
       ...margins.filter((l) => l.y >= p.height / 2),
     ];
     for (const [n, row] of lines.entries()) {

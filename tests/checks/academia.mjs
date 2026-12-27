@@ -382,4 +382,118 @@ const missing = await crawlAcademicPapersIntoCorpus({ ...params, journalId: "mis
   (e) => e.status,
 );
 log("journal_scope", { arxivRequests, filtered: filtered.added.length, errorCode, missing });
+{
+  const uncertaintyMix = generateJournalBooktabsLatex({
+    paperDir,
+    rawDataText: "Method,Time\nA,2 ± 0.10 ms\nB,1 ± 0.02 s",
+  });
+  const idKeep = generateJournalBooktabsLatex({
+    paperDir,
+    rawDataText: "Method,Sample ID,AUC\nM,0012,0.919\nN,0013,0.905",
+    decimals: 2,
+  });
+  const mdMissing = generateJournalBooktabsLatex({
+    paperDir,
+    rawDataText: "|Method|AUC|\n|---|---|\n|A|0.7|\n|-|-|\n|B|0.8|",
+  });
+  const roundingTie = generateJournalBooktabsLatex({
+    paperDir,
+    rawDataText: "Method,AUC\nA,0.901\nB,0.904",
+    decimals: 2,
+  });
+  let dupJsonCode = 0;
+  let dupJsonMsg = "";
+  try {
+    generateJournalBooktabsLatex({
+      paperDir,
+      rawDataText: '[{"Method":"A","AUC":0.92,"AUC":0.87},{"Method":"B","AUC":0.90}]',
+    });
+  } catch (e) {
+    dupJsonCode = e.status;
+    dupJsonMsg = e.message;
+  }
+  log("table_guards_a03", {
+    uncertaintyUnranked:
+      !uncertaintyMix.latexTable.includes("\\textbf{1") && uncertaintyMix.warnings.length > 0,
+    idPreserved: idKeep.latexTable.includes("M & 0012 & \\textbf{0.92}"),
+    mdRowsKept: mdMissing.rowCount === 3,
+    tieWarned:
+      roundingTie.warnings.some((w) => w.includes("并列")) &&
+      !roundingTie.latexTable.includes("\\underline{0.90}"),
+    dupJsonCaught: dupJsonCode === 422 && dupJsonMsg.includes("AUC"),
+  });
+}
+{
+  const a07Dir = dir("bib-retract-a07");
+  const sampleBib =
+    "@article{ret1, title={Retracted sample study}, author={Alice Test}, year={2025}, journal={Journal Alpha}, doi={10.0000/ret-1}}\n" +
+    "@article{ven1, title={Venue conflict study}, author={Bob Test}, year={2025}, journal={Journal Alpha}, doi={10.0000/ven-1}}\n" +
+    "@misc{pre1, title={Preprint to retracted formal}, author={Carol Test}, year={2024}, eprint={2401.99999}, archivePrefix={arXiv}}\n";
+  write(a07Dir, "a07.bib", sampleBib);
+  globalThis.mock = async (url) => {
+    if (url.includes("arxiv.org")) {
+      return "<feed><entry><id>https://arxiv.org/abs/2401.99999v1</id><title>Preprint to retracted formal</title><published>2024-01-10</published><author><name>Carol Test</name></author><summary>draft</summary></entry></feed>";
+    }
+    if (url.includes("10.0000%2Fret-1") || url.includes("Retracted")) {
+      return JSON.stringify({
+        results: [
+          {
+            title: "Retracted sample study",
+            doi: "https://doi.org/10.0000/ret-1",
+            publication_year: 2025,
+            is_retracted: true,
+            primary_location: { source: { display_name: "Journal Alpha" } },
+            authorships: [{ author: { display_name: "Alice Test" } }],
+          },
+        ],
+      });
+    }
+    if (url.includes("10.0000%2Fven-1") || url.includes("Venue")) {
+      return JSON.stringify({
+        results: [
+          {
+            title: "Venue conflict study",
+            doi: "https://doi.org/10.0000/ven-1",
+            publication_year: 2025,
+            is_retracted: false,
+            primary_location: { source: { display_name: "Journal Beta" } },
+            authorships: [{ author: { display_name: "Bob Test" } }],
+          },
+        ],
+      });
+    }
+    return JSON.stringify({
+      results: [
+        {
+          title: "Preprint to retracted formal",
+          doi: "https://doi.org/10.0000/ret-formal",
+          publication_year: 2025,
+          is_retracted: true,
+          primary_location: { source: { display_name: "Journal Gamma" } },
+          authorships: [{ author: { display_name: "Carol Test" } }],
+        },
+      ],
+    });
+  };
+  const onlineRes = await verifyPaperBibFile(a07Dir, "a07.bib");
+  globalThis.mock = async () => {
+    throw new Error("Network offline");
+  };
+  const offlineRes = await verifyPaperBibFile(a07Dir, "a07.bib");
+  log("bib_status_a07", {
+    retractedCaught:
+      onlineRes.items[0].status === "retracted" &&
+      onlineRes.items[0].retracted === true &&
+      onlineRes.items[0].retractionSource?.includes("OpenAlex") &&
+      onlineRes.items[0].bibliographicStatus === "matched",
+    venueConflictSeparated:
+      onlineRes.items[1].status === "venue_conflict" && onlineRes.venueConflictCount === 1,
+    retractedUpgradeBlocked: onlineRes.items[2].status === "retracted" && !onlineRes.items[2].suggestedBibtex,
+    offlinePreservesRetraction:
+      offlineRes.items[0].status === "retracted" &&
+      offlineRes.items[0].retracted === true &&
+      offlineRes.items[1].status === "service_error" &&
+      offlineRes.items[1].publicationStatus === "unknown",
+  });
+}
 save("academic-results");

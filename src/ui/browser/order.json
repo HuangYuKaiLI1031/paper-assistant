@@ -21,6 +21,8 @@
   "citations.js",
   "references.js",
   "tools.js",
+  "p2-tools.js",
+  "submission.js",
   "icons.js",
   "accessibility.js",
   "main.js"

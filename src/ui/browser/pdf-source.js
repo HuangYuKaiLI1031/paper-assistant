@@ -2,7 +2,7 @@
 // as a proposed edit, but can display individual occurrences of repeated text.
 let pdfJumpRun = 0;
 
-async function choosePdfLocation({ choices, ambiguous }, toSource) {
+async function choosePdfLocation({ choices, ambiguous, confidence }, toSource) {
   if (!choices?.length) {
     showToast(
       toSource
@@ -12,7 +12,11 @@ async function choosePdfLocation({ choices, ambiguous }, toSource) {
     );
     return;
   }
-  if (!ambiguous && choices.length === 1) return choices[0];
+  if (!ambiguous && choices.length === 1 && confidence !== "low" && choices[0].confidence !== "low") {
+    return choices[0];
+  }
+  const kindLabel = { prose: "正文", heading: "章节标题", caption: "图表题注", formula: "公式" };
+  const confLabel = { high: "高置信", medium: "中置信", low: "低置信" };
   return new Promise((resolve) => {
     const dialog = document.createElement("dialog");
     dialog.className = "review-dialog";
@@ -22,7 +26,10 @@ async function choosePdfLocation({ choices, ambiguous }, toSource) {
     dialog.setAttribute("aria-label", heading.textContent);
     dialog.append(heading);
     const note = document.createElement("p");
-    note.textContent = "找到多个匹配位置。请选择要查看的位置，或扩大选区后重试。";
+    note.textContent =
+      choices.length > 1
+        ? "找到多个匹配候选（歧义位置不会自动写入）。请选择要查看的位置，或扩大选区后重试。"
+        : "当前定位置信度较低，请核对下方候选内容后再跳转。";
     dialog.append(note);
     let selected;
     for (const row of choices) {
@@ -30,11 +37,23 @@ async function choosePdfLocation({ choices, ambiguous }, toSource) {
       button.style.cssText =
         "display:block;text-align:left;white-space:normal;overflow-wrap:anywhere;width:100%;margin:8px 0;padding:10px;line-height:1.5;height:auto";
       const label = document.createElement("strong");
-      label.textContent = toSource
-        ? row.file + " · 第 " + row.line + " 行"
-        : "第 " + row.page + " 页 · 第 " + row.sentence + " 句";
+      const metaParts = [];
+      if (row.matchKind && kindLabel[row.matchKind]) metaParts.push(kindLabel[row.matchKind]);
+      if (row.confidence && confLabel[row.confidence]) metaParts.push(confLabel[row.confidence]);
+      if (typeof row.confidenceScore === "number") metaParts.push(row.confidenceScore + "%");
+      const metaSuffix = metaParts.length ? "  [" + metaParts.join(" · ") + "]" : "";
+      label.textContent =
+        (toSource
+          ? row.file + " · 第 " + row.line + " 行"
+          : "第 " + row.page + " 页 · 第 " + row.sentence + " 句") + metaSuffix;
       const text = toSource ? row.originalLatex : row.text;
       button.append(label, document.createElement("br"), text.length > 200 ? text.slice(0, 200) + "…" : text);
+      if (row.reason) {
+        const sub = document.createElement("div");
+        sub.style.cssText = "font-size:11.5px;color:var(--muted);margin-top:4px;";
+        sub.textContent = row.reason;
+        button.append(sub);
+      }
       button.onclick = () => {
         selected = row;
         dialog.close();
@@ -63,7 +82,12 @@ async function requestPdfJump(toSource, pdfFile, input, valid) {
   const res = await fetch(toSource ? "/api/pdf/source" : "/api/pdf/locate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...input, pdfFile, cacheKey: key }),
+    body: JSON.stringify({
+      ...input,
+      pdfFile,
+      cacheKey: key,
+      ...(!toSource ? { columnMode: state.pdfColumnMode || "auto" } : {}),
+    }),
   });
   const data = await res.json();
   if (!valid() || pdfLayoutMap[pdfFile]?.cacheKey !== key) return;
@@ -103,6 +127,7 @@ function revealPdfSource(target) {
     const lineEnd = value.indexOf("\n", start);
     const marker = document.createElement("span");
     const currentLine = start === target.start ? line - 1 : value.slice(0, start).split("\n").length - 1;
+    ensureLineOffsetsExactUpTo(currentLine);
     marker.textContent = value.slice(start, lineEnd < 0 ? value.length : lineEnd);
     mirror.replaceChildren(value.slice(lineStart, start), marker);
     const top = (offsets[currentLine] ?? 0) + marker.offsetTop;

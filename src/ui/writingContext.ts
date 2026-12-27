@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { AppError } from "../lib/files.js";
-import { getJournalById, loadPaperProjectConfig } from "./configManager.js";
+import { evaluateVenueSubmissionRules, getJournalById, loadPaperProjectConfig } from "./configManager.js";
 import { readProfiles } from "./corpusContracts.js";
 
 // Select actual guidance locally. No extra model call and no dependency on a
@@ -77,26 +77,78 @@ function composeGuidance(paperDir: string | undefined, review: boolean, focus: s
   const full = review && !focus;
   if (journal && (review || cfg.injectJournalStyle)) {
     const c = journal.writingConventions;
+    const stage = cfg.submissionStage ?? "initial";
+    const articleType = cfg.submissionArticleType ?? "regular";
+    const evalRules = evaluateVenueSubmissionRules({
+      journal,
+      stage,
+      articleType,
+    });
+    const stageLabel = {
+      initial: "初投",
+      discussion: "讨论/答辩",
+      revision: "返修",
+      camera_ready: "终稿",
+    }[stage];
+    const typeSuffix =
+      articleType !== "regular"
+        ? "·" +
+          {
+            regular: "普通稿",
+            challenge: "Challenge 稿",
+            resubmission: "退修重投",
+            short: "短文",
+            survey: "综述",
+          }[articleType]
+        : "";
     const specifics = [c.englishVariant + " English"];
     if (full || /\bfig(?:ure)?s?\b|图|\\(?:ref|[cC]ref)\{fig/i.test(focus))
       specifics.push(c.figAbbrevInSentence);
     if (full || /equation|公式|\\eqref/i.test(focus)) specifics.push(c.eqAbbrevInSentence);
     if (full || /abstract|摘要/i.test(focus)) {
-      if (journal.abstractMaxWords) specifics.push("摘要 " + journal.abstractMaxWords + " 词以内");
+      if (evalRules.abstractRule.strength === "required" && evalRules.abstractRule.limit) {
+        specifics.push("摘要 ≤" + evalRules.abstractRule.limit + " 词（官方）");
+      } else if (evalRules.abstractRule.strength === "advisory" && evalRules.abstractRule.limit) {
+        specifics.push("摘要参考约 " + evalRules.abstractRule.limit + " 词（建议）");
+      }
     }
-    if (full && journal.maxPages) specifics.push("篇幅 " + journal.maxPages + " 页以内");
-    lines.push(
-      "投稿目标 " +
-        (review ? journal.name : journal.shortName) +
-        "（本地配置，" +
-        specifics.join("、") +
-        "）。",
-    );
+    if (full) {
+      const pr = evalRules.pageRule;
+      const rr = evalRules.referencePageRule;
+      if (pr.strength === "required" && pr.limit) {
+        const scopeText =
+          pr.measure === "mainTextPagesExcludingReferences"
+            ? "正文 ≤" +
+              pr.limit +
+              " 页（" +
+              stageLabel +
+              typeSuffix +
+              "，文献另计" +
+              (rr?.limit ? " ≤" + rr.limit + " 页" : "") +
+              "）"
+            : "含参考文献 ≤" + pr.limit + " 页（" + stageLabel + typeSuffix + "）";
+        specifics.push(scopeText);
+      } else if (pr.strength === "exempt") {
+        specifics.push(stageLabel + typeSuffix + "免套初投硬性页数上限");
+      } else if (pr.strength === "advisory") {
+        specifics.push(
+          pr.limit
+            ? "篇幅参考 ≤" + pr.limit + " 页（未附官方硬上限）"
+            : stageLabel + "篇幅灵活（按指南与编辑要求核对）",
+        );
+      } else {
+        specifics.push("页数上限待官方正文核实");
+      }
+    }
+    const kindPrefix = journal.category === "conference" ? "目标会议 " : "目标期刊 ";
+    const venueDisplay =
+      (review ? journal.name : journal.shortName) + (journal.edition ? " (" + journal.edition + " 届)" : "");
+    lines.push(kindPrefix + venueDisplay + "（" + specifics.join("、") + "）。");
     if (review) {
       if (full) lines.push(fit(c.styleNotes, 150));
-      lines.push("按目标读者审视动机、贡献、论据和图表，区分学术问题与表达偏好。勿臆测投稿规则或超限。");
+      lines.push("按目标读者审视动机、贡献、论据和图表，区分学术问题与表达偏好。未核实上限勿判违规。");
     }
-  } else if (review) lines.push("通用审阅，未绑定期刊。");
+  } else if (review) lines.push("通用审阅，未绑定期刊或会议。");
   if (cfg.injectJournalStyle || cfg.injectDomainCorpus) {
     const { journalProfile: jp, domainProfile: dp } = readProfiles(paperDir, cfg.targetJournalId || "custom");
     if (cfg.injectJournalStyle && journal && jp?.journalId === journal.id) {

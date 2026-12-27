@@ -145,6 +145,10 @@ export interface IllustratorDocumentSummary {
   activeArtboard?: number;
   layerNames?: string[];
   pathItemCount?: number;
+  filledPathCount?: number;
+  strokedPathCount?: number;
+  preservedColorbarCount?: number;
+  recolorCandidates?: string[];
   groupItemCount?: number;
   textFrameCount?: number;
   fontsUsed?: string[];
@@ -807,6 +811,27 @@ const documentSummaryJsx = `
     }
     var fullPath = "";
     try { fullPath = d.fullName.fsName; } catch (_ep) {}
+    var filledPathCount = 0;
+    var strokedPathCount = 0;
+    var preservedColorbarCount = 0;
+    var recolorCandidates = [];
+    for (var p = 0; p < d.pathItems.length; p++) {
+      var pi = d.pathItems[p];
+      if (pi.locked || pi.hidden || pi.guides || pi.clipping) continue;
+      var pName = String(pi.name || "");
+      var fType = "";
+      try { fType = pi.filled && pi.fillColor ? String(pi.fillColor.typename || "") : ""; } catch (_ec) {}
+      if (fType === "GradientColor" || fType === "PatternColor" || /colorbar|colourbar|color[-_\\s]*scale|heatmap|色标/i.test(pName)) {
+        preservedColorbarCount++;
+        continue;
+      }
+      if (pi.filled) filledPathCount++;
+      if (pi.stroked) strokedPathCount++;
+      if ((pi.filled || pi.stroked) && recolorCandidates.length < 40) {
+        var kind = pi.filled && pi.stroked ? "填充+描边" : (pi.filled ? "填充" : "描边");
+        recolorCandidates.push("#" + p + " " + (pName || "路径") + " (" + kind + ")");
+      }
+    }
 
     return {
       hasDocument: true,
@@ -821,6 +846,10 @@ const documentSummaryJsx = `
       activeArtboard: d.artboards.getActiveArtboardIndex(),
       layerNames: layerNames,
       pathItemCount: d.pathItems.length,
+      filledPathCount: filledPathCount,
+      strokedPathCount: strokedPathCount,
+      preservedColorbarCount: preservedColorbarCount,
+      recolorCandidates: recolorCandidates,
       groupItemCount: d.groupItems.length,
       textFrameCount: d.textFrames.length,
       fontsUsed: fontsUsed,
@@ -999,9 +1028,16 @@ export async function harmonizeIllustratorAcademicStyle(params: {
   minPt?: number;
   maxPt?: number;
   paletteId?: string; // "none" | "okabe-ito" | "nature-slate" | "ieee-classic"
+  lockedColors?: string[]; // e.g. ["#0066BB"] - preserve series sharing these original colors
+  lockedSeriesNames?: string[]; // e.g. ["Ours", "Series A"] - lock series & matching legend/bar color
 }): Promise<{
   updatedTextCount: number;
   recoloredShapeCount: number;
+  recoloredFillCount?: number;
+  recoloredStrokeCount?: number;
+  preservedShapeCount?: number;
+  lockedShapeCount?: number;
+  affectedObjects?: string[];
   doc: IllustratorDocumentSummary;
   previewPngPath: string;
 }> {
@@ -1014,15 +1050,58 @@ export async function harmonizeIllustratorAcademicStyle(params: {
     params.paletteId && params.paletteId !== "none" ? ACADEMIC_COLOR_PALETTES[params.paletteId] : undefined;
 
   const palJson = pal ? JSON.stringify(pal) : "null";
+  const lockedColorsJson = JSON.stringify(Array.isArray(params.lockedColors) ? params.lockedColors : []);
+  const lockedNamesJson = JSON.stringify(
+    Array.isArray(params.lockedSeriesNames) ? params.lockedSeriesNames : [],
+  );
 
   const res = await executeIllustratorExtendScript<{
     updatedTextCount: number;
     recoloredShapeCount: number;
+    recoloredFillCount: number;
+    recoloredStrokeCount: number;
+    preservedShapeCount: number;
+    lockedShapeCount: number;
+    affectedObjects: string[];
   }>(`
     var d = PA.doc();
     var targetFontRegular = PA.findFont(${JSON.stringify(fontName)}, false);
     var targetFontBold = PA.findFont(${JSON.stringify(fontName)}, true);
     var pal = ${palJson};
+    var rawLockedColors = ${lockedColorsJson};
+    var rawLockedNames = ${lockedNamesJson};
+
+    function paParseColor(c) {
+      if (!c) return { kind: "none", key: "" };
+      if (typeof c === "string") {
+        var h = c.replace(/^#/, "");
+        if (h.length === 3) h = h.charAt(0) + h.charAt(0) + h.charAt(1) + h.charAt(1) + h.charAt(2) + h.charAt(2);
+        if (/^[0-9a-fA-F]{6}$/.test(h)) {
+          var n = parseInt(h, 16);
+          var r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+          var hi = Math.max(r, Math.max(g, b)), lo = Math.min(r, Math.min(g, b));
+          return { kind: (hi - lo) <= 14 ? "neutral" : "chromatic", key: "RGB:" + r + "," + g + "," + b };
+        }
+        return { kind: "chromatic", key: "STR:" + c.toUpperCase() };
+      }
+      var t = "";
+      try { t = String(c.typename || ""); } catch (_et) {}
+      if (t === "GradientColor" || t === "PatternColor") return { kind: "preserve", key: "__PRESERVE__" };
+      if (c.red !== undefined && c.green !== undefined && c.blue !== undefined) {
+        var rr = Math.round(c.red), gg = Math.round(c.green), bb = Math.round(c.blue);
+        var rHi = Math.max(rr, Math.max(gg, bb)), rLo = Math.min(rr, Math.min(gg, bb));
+        return { kind: (rHi - rLo) <= 14 ? "neutral" : "chromatic", key: "RGB:" + rr + "," + gg + "," + bb };
+      }
+      if (c.cyan !== undefined && c.magenta !== undefined && c.yellow !== undefined && c.black !== undefined) {
+        var cc = Math.round(c.cyan), mm = Math.round(c.magenta), yy = Math.round(c.yellow), kk = Math.round(c.black);
+        var cNeutral = Math.max(cc, Math.max(mm, yy)) - Math.min(cc, Math.min(mm, yy)) <= 6;
+        return { kind: cNeutral ? "neutral" : "chromatic", key: "CMYK:" + cc + "," + mm + "," + yy + "," + kk };
+      }
+      if (c.gray !== undefined) {
+        return { kind: "neutral", key: "GRAY:" + Math.round(c.gray) };
+      }
+      return { kind: "chromatic", key: "" };
+    }
 
     var updatedTextCount = 0;
     for (var i = 0; i < d.textFrames.length; i++) {
@@ -1046,33 +1125,133 @@ export async function harmonizeIllustratorAcademicStyle(params: {
     }
 
     var recoloredShapeCount = 0;
+    var recoloredFillCount = 0;
+    var recoloredStrokeCount = 0;
+    var preservedShapeCount = 0;
+    var lockedShapeCount = 0;
+    var affectedObjects = [];
     if (pal) {
+      var lockedColorKeys = {};
+      for (var lc = 0; lc < rawLockedColors.length; lc++) {
+        var lInfo = paParseColor(String(rawLockedColors[lc] || ""));
+        if (lInfo.key) lockedColorKeys[lInfo.key] = true;
+      }
+      if (rawLockedNames.length > 0) {
+        for (var q = 0; q < d.pathItems.length; q++) {
+          var qi = d.pathItems[q];
+          if (qi.locked || qi.hidden || qi.guides || qi.clipping) continue;
+          var qName = String(qi.name || "").toLowerCase();
+          if (!qName) continue;
+          var matchedLockName = false;
+          for (var ln = 0; ln < rawLockedNames.length; ln++) {
+            var needle = String(rawLockedNames[ln] || "").toLowerCase().replace(/^\\s+|\\s+$/g, "");
+            if (needle && qName.indexOf(needle) >= 0) {
+              matchedLockName = true;
+              break;
+            }
+          }
+          if (matchedLockName) {
+            var qFill = qi.filled ? paParseColor(qi.fillColor) : { kind: "none", key: "" };
+            var qStroke = qi.stroked ? paParseColor(qi.strokeColor) : { kind: "none", key: "" };
+            if (qFill.kind === "chromatic" && qFill.key) lockedColorKeys[qFill.key] = true;
+            if (qStroke.kind === "chromatic" && qStroke.key) lockedColorKeys[qStroke.key] = true;
+          }
+        }
+      }
+
+      var availFills = [];
+      var availStrokes = [];
+      for (var piIdx = 0; piIdx < pal.fills.length; piIdx++) {
+        var pfKey = paParseColor(pal.fills[piIdx]).key;
+        var psKey = paParseColor(pal.strokes[piIdx % pal.strokes.length]).key;
+        if (lockedColorKeys[pfKey] || lockedColorKeys[psKey]) continue;
+        availFills.push(pal.fills[piIdx]);
+        availStrokes.push(pal.strokes[piIdx % pal.strokes.length]);
+      }
+      if (availFills.length === 0) {
+        availFills = pal.fills;
+        availStrokes = pal.strokes;
+      }
+
       var colorIdx = 0;
+      var slotMap = {};
+      function slotFor(key) {
+        if (key && slotMap.hasOwnProperty(key)) return slotMap[key];
+        var s = colorIdx++;
+        if (key) slotMap[key] = s;
+        return s;
+      }
       for (var p = 0; p < d.pathItems.length; p++) {
         var pi = d.pathItems[p];
         if (pi.locked || pi.hidden || pi.guides || pi.clipping) continue;
-        // Skip tiny arrowhead polygons (< 10pt) so arrows keep clean dark slate strokes
+        var pName = String(pi.name || "");
+        var fillInfo = pi.filled ? paParseColor(pi.fillColor) : { kind: "none", key: "" };
+        var strokeInfo = pi.stroked ? paParseColor(pi.strokeColor) : { kind: "none", key: "" };
+        if (
+          fillInfo.kind === "preserve" ||
+          strokeInfo.kind === "preserve" ||
+          /colorbar|colourbar|color[-_\\s]*scale|heatmap|色标/i.test(pName)
+        ) {
+          preservedShapeCount++;
+          continue;
+        }
+        if (
+          (fillInfo.key && lockedColorKeys[fillInfo.key]) ||
+          (strokeInfo.key && lockedColorKeys[strokeInfo.key])
+        ) {
+          preservedShapeCount++;
+          lockedShapeCount++;
+          continue;
+        }
         if (pi.width < 9 && pi.height < 9 && pi.closed && !pi.stroked) {
-          pi.fillColor = PA.hex("#334155");
+          var nextHead = PA.hex("#334155");
+          if (fillInfo.key !== "RGB:51,65,85") {
+            pi.fillColor = nextHead;
+            recoloredShapeCount++;
+            recoloredFillCount++;
+            if (affectedObjects.length < 40) affectedObjects.push("#" + p + " " + (pName || "箭头") + " (填充)");
+          }
           continue;
         }
         if (pi.filled && pi.width > 12 && pi.height > 10) {
-          var slot = colorIdx % pal.fills.length;
-          pi.fillColor = PA.hex(pal.fills[slot]);
+          var fSlot = slotFor(fillInfo.key || ("fill:" + p));
+          pi.fillColor = PA.hex(availFills[fSlot % availFills.length]);
+          recoloredFillCount++;
           if (pi.stroked) {
-            pi.strokeColor = PA.hex(pal.strokes[slot % pal.strokes.length]);
+            pi.strokeColor = PA.hex(availStrokes[fSlot % availStrokes.length]);
+            recoloredStrokeCount++;
           }
-          colorIdx++;
           recoloredShapeCount++;
+          if (affectedObjects.length < 40) {
+            affectedObjects.push("#" + p + " " + (pName || "图形") + (pi.stroked ? " (填充+描边)" : " (填充)"));
+          }
         } else if (pi.stroked && !pi.filled) {
-          pi.strokeColor = PA.hex("#475569");
+          if (strokeInfo.kind === "neutral") {
+            if (strokeInfo.key !== "RGB:71,85,105") {
+              pi.strokeColor = PA.hex("#475569");
+              recoloredShapeCount++;
+              recoloredStrokeCount++;
+              if (affectedObjects.length < 40) affectedObjects.push("#" + p + " " + (pName || "中性轴线") + " (描边)");
+            }
+          } else {
+            var sSlot = slotFor(strokeInfo.key || ("stroke:" + p));
+            pi.strokeColor = PA.hex(availStrokes[sSlot % availStrokes.length]);
+            recoloredShapeCount++;
+            recoloredStrokeCount++;
+            if (affectedObjects.length < 40) affectedObjects.push("#" + p + " " + (pName || "曲线/描边") + " (描边)");
+          }
         }
       }
     }
 
     return {
       updatedTextCount: updatedTextCount,
-      recoloredShapeCount: recoloredShapeCount
+      recoloredShapeCount: recoloredShapeCount,
+      recoloredFillCount: recoloredFillCount,
+      recoloredStrokeCount: recoloredStrokeCount,
+      preservedShapeCount: preservedShapeCount,
+      lockedShapeCount: lockedShapeCount,
+      affectedObjects: affectedObjects
     };
   `);
 

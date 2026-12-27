@@ -140,7 +140,11 @@ function stashPdfSelection(snap, authorNote = "") {
   renderBatchAnnotationBasket();
   renderFullReviewList();
   scheduleSnapshotSave();
-  showToast(previous ? "已更新这条批注" : "已加入批注篮（" + stagedAnnotations.length + " 处）", "ok", 1400);
+  showToast(
+    previous ? "已更新这条黄标修改意见" : "已添加黄色高亮修改意见（共 " + stagedAnnotations.length + " 处）",
+    "ok",
+    1500,
+  );
   return true;
 }
 
@@ -213,56 +217,295 @@ function stashedAnnotationPages(ann, loadedPdf) {
   return groups;
 }
 
-function matchSnippetRectsFromPdfLayout(pdfFile, preferredPage, snippet) {
-  const doc = pdfLayoutMap[pdfFile];
-  if (!doc || !Array.isArray(doc.pages) || !snippet) return null;
-  const cleanTokens = String(snippet)
-    .replace(/\\[a-zA-Z]+\*?(\[[^\]]*\])?/g, " ")
-    .replace(/[{}~]/g, " ")
-    .toLowerCase()
-    .split(/\s+/)
-    .map((t) => t.replace(/[^a-z0-9\u4e00-\u9fa5]/g, ""))
-    .filter((t) => t.length >= 2)
-    .slice(0, 12);
-  if (!cleanTokens.length) return null;
-
-  const pagesToScan = preferredPage
-    ? [
-        ...doc.pages.filter((p) => p.page === preferredPage),
-        ...doc.pages.filter((p) => p.page !== preferredPage),
-      ]
-    : doc.pages;
-
-  for (const p of pagesToScan) {
-    const words = p.words || [];
-    for (let i = 0; i < words.length; i++) {
-      const wNorm = String(words[i].t || "")
-        .toLowerCase()
-        .replace(/[^a-z0-9\u4e00-\u9fa5]/g, "");
-      if (!wNorm || (!wNorm.includes(cleanTokens[0]) && !cleanTokens[0].includes(wNorm))) continue;
-      let matched = 1;
-      for (let k = 1; k < Math.min(cleanTokens.length, 6) && i + k < words.length; k++) {
-        const nk = String(words[i + k].t || "")
-          .toLowerCase()
-          .replace(/[^a-z0-9\u4e00-\u9fa5]/g, "");
-        if (nk && (nk.includes(cleanTokens[k]) || cleanTokens[k].includes(nk))) matched++;
+function buildPdfWordSearchIndex(index) {
+  if (index.wordSearch) return index.wordSearch;
+  const words = [];
+  const postings = new Map();
+  const pushExtracted = (rawStr, firstTok, lastTok) => {
+    const norm = String(rawStr || "")
+      .normalize("NFKC")
+      .toLowerCase();
+    const matches = norm.match(/[a-z0-9]+|[\u4e00-\u9fff]/g);
+    if (!matches) return;
+    for (const m of matches) {
+      const idx = words.length;
+      words.push({ w: m, firstTok, lastTok });
+      let list = postings.get(m);
+      if (!list) {
+        list = [];
+        postings.set(m, list);
       }
-      if (matched >= Math.min(2, cleanTokens.length)) {
-        const spanLen = Math.min(words.length - i, Math.max(cleanTokens.length, 3));
-        const rawBoxes = words.slice(i, i + spanLen).map((w) => ({
-          xPct: (w.x / p.width) * 100,
-          yPct: (w.y / p.height) * 100,
-          wPct: (w.w / p.width) * 100,
-          hPct: (w.h / p.height) * 100,
-        }));
-        return { page: p.page, rects: mergeWordBoxesIntoLineRects(rawBoxes) };
+      list.push(idx);
+    }
+  };
+  let i = 0;
+  const toks = index.tokens || [];
+  while (i < toks.length) {
+    const t = toks[i];
+    if (t.w.marginal) {
+      i++;
+      continue;
+    }
+    let combined = String(t.w.t || "");
+    const firstTok = t;
+    let lastTok = t;
+    while (lastTok.w.join === "dehyphenate" && i + 1 < toks.length) {
+      combined = combined.replace(/[-‐‑\u00ad]$/u, "");
+      i++;
+      if (toks[i].w.marginal) continue;
+      lastTok = toks[i];
+      combined += String(lastTok.w.t || "");
+    }
+    pushExtracted(combined, firstTok, lastTok);
+    i++;
+  }
+  index.wordSearch = { words, postings };
+  return index.wordSearch;
+}
+
+function latexToPdfQueryTokens(latex) {
+  let s = String(latex || "").replace(/(?<!\\)%[^\r\n]*/g, " ");
+  s = s.replace(/\\label\s*\{[^{}]*\}/g, " ");
+  s = s.replace(
+    /\\(?:[a-zA-Z]*cite\w*|ref|cref|Cref|eqref|autoref|subref|pageref)\*?(?:\[[^\]]*\])*\s*\{[^{}]*\}/g,
+    " xxgapxx ",
+  );
+  s = s.replace(
+    /\\(?:includegraphics|bibliographystyle|bibliography|url)\*?(?:\[[^\]]*\])*\s*\{[^{}]*\}/g,
+    " ",
+  );
+  s = s.replace(/\\(?:begin|end)\s*\{[^{}]*\}(?:\[[^\]]*\])?/g, " ");
+  s = s.replace(/\$\$?([^$]+)\$\$?|\\\(([\s\S]*?)\\\)|\\\[([\s\S]*?)\\\]/g, (_m, g1, g2, g3) => {
+    const inner = String(g1 ?? g2 ?? g3 ?? "").replace(/\\[a-zA-Z]+/g, " ");
+    return " " + inner + " ";
+  });
+  for (let pass = 0; pass < 5; pass++) {
+    const next = s.replace(/\\[a-zA-Z@]+\*?(?:\[[^\]]*\])*\s*\{([^{}]*)\}/g, " $1 ");
+    if (next === s) break;
+    s = next;
+  }
+  s = s.replace(/\\[a-zA-Z@]+\*?/g, " ");
+  const norm = s.normalize("NFKC").toLowerCase();
+  const raw = norm.match(/xxgapxx|[a-z0-9]+|[\u4e00-\u9fff]/g) || [];
+  const qWords = [];
+  let gaps = 0;
+  for (const tok of raw) {
+    if (tok === "xxgapxx") {
+      gaps++;
+    } else {
+      qWords.push({ w: tok, gapBefore: gaps > 0 });
+      gaps = 0;
+    }
+  }
+  return qWords;
+}
+
+function locateLatexPassageInPdf(doc, originalLatex, hint = null) {
+  const index = pdfIndexes.get(doc);
+  if (!index || !originalLatex) return { groups: [], endWordPos: -1 };
+  const ws = buildPdfWordSearchIndex(index);
+  const N = ws.words.length;
+  const qWords = latexToPdfQueryTokens(originalLatex);
+  const M = qWords.length;
+  if (!M || !N) return { groups: [], endWordPos: -1 };
+
+  if (M === 1) {
+    const only = qWords[0].w;
+    const hits = ws.postings.get(only);
+    if (only.length >= 4 && hits && hits.length === 1) {
+      const entry = ws.words[hits[0]];
+      const pageRects = pdfSelectionGeometry(index, {
+        a: tokenEdge(entry.firstTok, false),
+        b: tokenEdge(entry.lastTok, true),
+      }).pageRects;
+      return { groups: pageRects, endWordPos: hits[0] };
+    }
+    return { groups: [], endWordPos: -1 };
+  }
+
+  const qWeights = qWords.map((q) => {
+    const df = ws.postings.get(q.w)?.length || N + 1;
+    const lenBonus = /^\d+$/.test(q.w) ? 1.45 : q.w.length >= 5 ? 1.3 : q.w.length <= 2 ? 0.65 : 1.0;
+    return (1 / Math.log2(2 + df)) * lenBonus;
+  });
+  const totalWeight = qWeights.reduce((a, b) => a + b, 0) || 1;
+  const totalGaps = qWords.filter((q) => q.gapBefore).length;
+
+  const presentIndices = [];
+  for (let k = 0; k < M; k++) {
+    const list = ws.postings.get(qWords[k].w);
+    if (list && list.length > 0) presentIndices.push({ k, df: list.length });
+  }
+  if (!presentIndices.length) return { groups: [], endWordPos: -1 };
+
+  presentIndices.sort((a, b) => a.df - b.df);
+  const anchorSet = new Set(presentIndices.slice(0, 6).map((x) => x.k));
+  const midCand = presentIndices.find((x) => x.k >= Math.floor(M * 0.35) && x.k <= Math.ceil(M * 0.7));
+  if (midCand) anchorSet.add(midCand.k);
+
+  let best = null;
+  const visitedSeeds = new Set();
+
+  for (const ak of anchorSet) {
+    const occs = ws.postings.get(qWords[ak].w) || [];
+    const stepStride = occs.length > 260 ? Math.ceil(occs.length / 260) : 1;
+    for (let oi = 0; oi < occs.length; oi += stepStride) {
+      const pIdx = occs[oi];
+      const seedKey = ak + ":" + pIdx;
+      if (visitedSeeds.has(seedKey)) continue;
+      visitedSeeds.add(seedKey);
+
+      let firstPos = pIdx;
+      let lastPos = pIdx;
+      let matchedCount = 1;
+      let matchedWeight = qWeights[ak];
+
+      // Tight backward walk from anchor (snaps to nearest preceding words in the same sentence)
+      let curBack = pIdx;
+      let missedBack = 0;
+      for (let k = ak - 1; k >= 0; k--) {
+        const maxLook = (qWords[k + 1].gapBefore ? 12 : 4) + missedBack * 2;
+        const floor = Math.max(0, curBack - maxLook);
+        let hitPos = -1;
+        for (let pos = curBack - 1; pos >= floor; pos--) {
+          if (ws.words[pos].w === qWords[k].w) {
+            hitPos = pos;
+            break;
+          }
+        }
+        if (hitPos >= 0) {
+          curBack = hitPos;
+          firstPos = hitPos;
+          matchedCount++;
+          matchedWeight += qWeights[k];
+          missedBack = 0;
+        } else {
+          missedBack++;
+          if (missedBack > 3) break;
+        }
+      }
+
+      // Tight forward walk from anchor (snaps to nearest following words in the same sentence)
+      let curFwd = pIdx;
+      let missedFwd = 0;
+      for (let k = ak + 1; k < M; k++) {
+        const maxLook = (qWords[k].gapBefore ? 12 : 4) + missedFwd * 2;
+        const ceil = Math.min(N - 1, curFwd + maxLook);
+        let hitPos = -1;
+        for (let pos = curFwd + 1; pos <= ceil; pos++) {
+          if (ws.words[pos].w === qWords[k].w) {
+            hitPos = pos;
+            break;
+          }
+        }
+        if (hitPos >= 0) {
+          curFwd = hitPos;
+          lastPos = hitPos;
+          matchedCount++;
+          matchedWeight += qWeights[k];
+          missedFwd = 0;
+        } else {
+          missedFwd++;
+          if (missedFwd > 3) break;
+        }
+      }
+
+      const countRatio = matchedCount / M;
+      const coverage = matchedWeight / totalWeight;
+      if (M <= 3) {
+        if (matchedCount < M || lastPos - firstPos > M + 4 + totalGaps * 8) continue;
+      } else {
+        if (matchedCount < Math.max(3, Math.ceil(M * 0.65)) || coverage < 0.64) continue;
+      }
+
+      const spanWords = lastPos - firstPos + 1;
+      const extraWords = Math.max(0, spanWords - matchedCount - totalGaps * 7);
+      const bloatPenalty = Math.min(0.28, extraWords * 0.025);
+      const firstTok = ws.words[firstPos].firstTok;
+      const lastTok = ws.words[lastPos].lastTok;
+      const samePageBonus = firstTok.p.page === lastTok.p.page ? 0.02 : 0;
+      const sameParaBonus = firstTok.w.paragraph && firstTok.w.paragraph === lastTok.w.paragraph ? 0.03 : 0;
+
+      let orderBonus = 0;
+      if (hint && N > 0) {
+        if (hint.afterPos >= 0 && firstPos >= hint.afterPos) {
+          const dist = (firstPos - hint.afterPos) / N;
+          orderBonus += Math.max(0, 0.035 - dist * 0.04);
+        }
+        if (Number.isFinite(hint.expectedRatio)) {
+          const actualRatio = firstPos / N;
+          orderBonus += Math.max(0, 0.02 - Math.abs(actualRatio - hint.expectedRatio) * 0.03);
+        }
+      }
+
+      const score =
+        coverage * 0.65 + countRatio * 0.35 + samePageBonus + sameParaBonus + orderBonus - bloatPenalty;
+      if (!best || score > best.score) {
+        best = { score, firstPos, lastPos, firstTok, lastTok };
       }
     }
   }
-  return null;
+
+  if (!best) return { groups: [], endWordPos: -1 };
+  const pageRects = pdfSelectionGeometry(index, {
+    a: tokenEdge(best.firstTok, false),
+    b: tokenEdge(best.lastTok, true),
+  }).pageRects;
+  return { groups: pageRects, endWordPos: best.lastPos };
 }
 
-function paintAnnotationPages(container, groups, { id, label, title, flash = false }) {
+function syncPdfReviewMarksButtons() {
+  const show = layout.showPdfReviewMarks !== false;
+  const cnt = (fullReviewState.items || []).length;
+  const topBtn = $("togglePdfReviewMarksBtn");
+  if (topBtn) {
+    topBtn.classList.toggle("toggle-on", show);
+    topBtn.setAttribute("aria-pressed", String(show));
+    topBtn.textContent =
+      cnt > 0
+        ? show
+          ? "Agent建议 (" + cnt + ")"
+          : "Agent建议 · 隐藏 (" + cnt + ")"
+        : show
+          ? "Agent建议"
+          : "Agent建议 · 关";
+  }
+  const frBtn = $("frTogglePdfMarksBtn");
+  if (frBtn) {
+    frBtn.classList.toggle("toggle-on", show);
+    frBtn.setAttribute("aria-pressed", String(show));
+    frBtn.textContent = show
+      ? "PDF标记: 开" + (cnt > 0 ? " (" + cnt + ")" : "")
+      : "PDF标记: 关" + (cnt > 0 ? " (" + cnt + ")" : "");
+  }
+}
+
+function togglePdfReviewMarks(forceVal) {
+  layout.showPdfReviewMarks = typeof forceVal === "boolean" ? forceVal : layout.showPdfReviewMarks === false;
+  saveLayout();
+  syncPdfReviewMarksButtons();
+  renderPdfAnnotationHighlights();
+  showToast(
+    layout.showPdfReviewMarks
+      ? "已在 PDF 开启全文审阅 Agent 建议标记（点击 R1、R2 等序号可直接弹出修改建议）"
+      : "已在 PDF 隐藏全文审阅 Agent 建议标记（真人黄色高亮修改意见仍保留显示）",
+    "ok",
+    2300,
+  );
+}
+
+if ($("togglePdfReviewMarksBtn")) {
+  $("togglePdfReviewMarksBtn").onclick = () => togglePdfReviewMarks();
+}
+if ($("frTogglePdfMarksBtn")) {
+  $("frTogglePdfMarksBtn").onclick = () => togglePdfReviewMarks();
+}
+
+function paintAnnotationPages(
+  container,
+  groups,
+  { id, reviewIdx = -1, styleKind = "human-note", label, title, flash = false },
+) {
   for (const { page, rects } of groups) {
     if (!Number.isInteger(page) || !Array.isArray(rects) || !rects.length) continue;
     const layer = container.querySelector('.pdf-annot-layer[data-page="' + page + '"]');
@@ -270,11 +513,9 @@ function paintAnnotationPages(container, groups, { id, label, title, flash = fal
     for (const [idx, r] of rects.entries()) {
       const el = document.createElement("div");
       el.className =
-        "pdf-hl-rect " +
-        (id ? "pending" : "review-item") +
-        (idx === 0 ? " first-seg" : "") +
-        (flash ? " flash-pulse" : "");
+        "pdf-hl-rect " + styleKind + (idx === 0 ? " first-seg" : "") + (flash ? " flash-pulse" : "");
       if (id) el.dataset.annId = id;
+      if (reviewIdx >= 0) el.dataset.reviewIdx = String(reviewIdx);
       el.style.left = r.xPct + "%";
       el.style.top = r.yPct + "%";
       el.style.width = r.wPct + "%";
@@ -282,10 +523,32 @@ function paintAnnotationPages(container, groups, { id, label, title, flash = fal
       el.title = title;
       layer.appendChild(el);
     }
-    const badge = document.createElement("div");
-    badge.className = "pdf-hl-badge" + (id ? "" : " review-item");
-    badge.style[rects.every((r) => r.xPct > 50) ? "right" : "left"] = "1.1%";
-    badge.style.top = rects[0].yPct + "%";
+    const badge = document.createElement("button");
+    badge.type = "button";
+    badge.className = "pdf-hl-badge " + styleKind;
+    const side = rects.every((r) => r.xPct > 50) ? "right" : "left";
+    let yPct = Number(rects[0].yPct) || 0;
+    let colSlot = 0;
+    const existingBadges = [...layer.querySelectorAll('.pdf-hl-badge[data-side="' + side + '"]')];
+    while (
+      existingBadges.some(
+        (eb) =>
+          Number(eb.dataset.colSlot || 0) === colSlot &&
+          Math.abs((Number(eb.dataset.yPct) || 0) - yPct) < 2.3,
+      )
+    ) {
+      if (colSlot < 2) {
+        colSlot++;
+      } else {
+        colSlot = 0;
+        yPct = Math.min(96, yPct + 2.5);
+      }
+    }
+    badge.dataset.side = side;
+    badge.dataset.yPct = String(yPct);
+    badge.dataset.colSlot = String(colSlot);
+    badge.style[side] = colSlot > 0 ? "calc(1.1% + " + colSlot * 40 + "px)" : "1.1%";
+    badge.style.top = yPct + "%";
     badge.textContent = label;
     badge.title = title;
     if (id) {
@@ -297,6 +560,12 @@ function paintAnnotationPages(container, groups, { id, label, title, flash = fal
           .querySelector('[data-edit-ann="' + CSS.escape(id) + '"]')
           ?.focus();
       };
+    } else if (reviewIdx >= 0) {
+      badge.dataset.reviewIdx = String(reviewIdx);
+      badge.onclick = (ev) => {
+        ev.stopPropagation();
+        openReviewItemPopover(reviewIdx, badge.getBoundingClientRect());
+      };
     }
     layer.appendChild(badge);
   }
@@ -305,60 +574,136 @@ function paintAnnotationPages(container, groups, { id, label, title, flash = fal
 // A PDF file change starts an asynchronous layout request. Complete the jump
 // only after the target page layers exist, and only in the original workspace.
 let pendingAnnotationJump = null;
+let pendingReviewItemJumpIdx = -1;
+
+function locateReviewItemGroupsInPdf(it, loadedPdf, hint = null) {
+  if (!it || !loadedPdf) return { groups: [], endWordPos: -1 };
+  if (it.pdfSelection) {
+    return { groups: stashedAnnotationPages(it.pdfSelection, loadedPdf), endWordPos: -1 };
+  }
+  const doc = pdfLayoutMap[loadedPdf];
+  if (!doc) return { groups: [], endWordPos: -1 };
+  const cached = it._cachedPdfLoc;
+  if (
+    cached &&
+    cached.cacheKey === doc.cacheKey &&
+    cached.pdfFile === loadedPdf &&
+    cached.orig === it.originalLatex
+  ) {
+    return { groups: cached.groups, endWordPos: cached.endWordPos };
+  }
+  const aligned = locateLatexPassageInPdf(doc, it.originalLatex, hint);
+  it._cachedPdfLoc = {
+    cacheKey: doc.cacheKey,
+    pdfFile: loadedPdf,
+    orig: it.originalLatex,
+    groups: aligned.groups,
+    endWordPos: aligned.endWordPos,
+  };
+  return aligned;
+}
+
 function renderPdfAnnotationHighlights() {
+  syncPdfReviewMarksButtons();
   let pageLabelsChanged = false;
   if (pendingAnnotationJump && !stagedAnnotations.includes(pendingAnnotationJump))
     pendingAnnotationJump = null;
+  if (pendingReviewItemJumpIdx >= 0 && pendingReviewItemJumpIdx >= (fullReviewState.items || []).length)
+    pendingReviewItemJumpIdx = -1;
+
   for (const cid of ["pdfInteractiveView", "cmpPdfInteractiveView"]) {
     const container = $(cid);
     if (!container) continue;
     const loadedPdf = container.dataset.loadedPdf;
     container.querySelectorAll(".pdf-annot-layer").forEach((layer) => layer.replaceChildren());
     if (!loadedPdf) continue;
+
+    // 1. Human Modification Notes — ALWAYS rendered with vivid yellow fluorescent highlight
     stagedAnnotations.forEach((ann, idx) => {
       const initialPage = ann.page;
       const initialCount = ann.pageRects?.length;
       const groups = stashedAnnotationPages(ann, loadedPdf);
       if (initialPage !== ann.page || initialCount !== ann.pageRects?.length) pageLabelsChanged = true;
-      const label = "#" + (idx + 1);
+      const label = "改" + (idx + 1);
       paintAnnotationPages(container, groups, {
         id: ann.id,
+        styleKind: "human-note",
         label,
-        title: "点击角标编辑批注 " + label + " " + (ann.authorNote || ""),
+        title: "真人修改意见 " + label + "（点击编辑）：" + (ann.authorNote || ""),
         flash: pendingAnnotationJump === ann,
       });
     });
-    if (layout.showAi && fullReviewState.mode === "review") {
-      const pdfStem = loadedPdf.replace(/\.pdf$/i, ".tex");
-      (fullReviewState.items || []).forEach((it, idx) => {
-        let groups;
-        if (it.pdfSelection) {
-          groups = stashedAnnotationPages(it.pdfSelection, loadedPdf);
-        } else {
-          if (it.targetTexFile && it.targetTexFile !== pdfStem && !it.targetTexFile.startsWith("sections/"))
-            return;
-          groups = locateAnnotationPages(pdfLayoutMap[loadedPdf], it.originalLatex);
-          if (!groups.length) {
-            const found = matchSnippetRectsFromPdfLayout(loadedPdf, 0, it.originalLatex);
-            groups = found ? [found] : [];
-          }
-        }
-        const label = "R" + (idx + 1);
+
+    // 2. Full-Review Agent Suggestions (R1, R2...) — controllable via layout.showPdfReviewMarks toggle!
+    // Items with human modification feedback use yellow highlight ("human-note") to visually stand out from pure Agent suggestions ("agent-suggest").
+    const reviewItems = fullReviewState.items || [];
+    if (layout.showPdfReviewMarks !== false && reviewItems.length > 0) {
+      const lastPosByTex = new Map();
+      reviewItems.forEach((it, idx) => {
+        const texKey = it.targetTexFile || "";
+        const hint = {
+          afterPos: lastPosByTex.has(texKey) ? lastPosByTex.get(texKey) : -1,
+          expectedRatio: idx / Math.max(1, reviewItems.length),
+        };
+        const { groups, endWordPos } = locateReviewItemGroupsInPdf(it, loadedPdf, hint);
+        if (!groups.length) return;
+        if (endWordPos >= 0) lastPosByTex.set(texKey, endWordPos);
+        const hasHumanMod = Boolean(
+          it.decision === "note" || (it.pendingFeedback || "").trim() || (it.lastAuthorNote || "").trim(),
+        );
+        const isAgreed = it.decision === "agree";
+        const styleKind = hasHumanMod ? "human-note" : isAgreed ? "applied" : "agent-suggest";
+        const label = "R" + (idx + 1) + (hasHumanMod ? "·改" : isAgreed ? "✓" : "");
+        const titlePrefix = hasHumanMod
+          ? "含真人修改意见 " + label + "（点击弹出修改建议）"
+          : "Agent 审阅建议 " + label + "（点击弹出修改建议）";
         paintAnnotationPages(container, groups, {
+          reviewIdx: idx,
+          styleKind,
           label,
-          title: "待审阅建议 " + label + " " + (it.issue || ""),
+          title: titlePrefix + "：" + (it.pendingFeedback || it.lastAuthorNote || it.issue || ""),
+          flash: pendingReviewItemJumpIdx === idx,
         });
       });
     }
   }
   if (pageLabelsChanged) renderBatchAnnotationBasket();
-  const jump = pendingAnnotationJump;
   const primary = $("pdfInteractiveView");
-  if (!jump || !primary?.dataset.loadedPdf || primary.dataset.loadedPdf !== jump.pdfFile) return;
-  pendingAnnotationJump = null;
-  const targetEl = primary.querySelector('.pdf-hl-rect[data-ann-id="' + CSS.escape(jump.id) + '"]');
-  if (targetEl) targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
-  else showToast("无法唯一定位这条批注，请核对当前 PDF。", "warn");
+  if (pendingAnnotationJump && primary?.dataset.loadedPdf === pendingAnnotationJump.pdfFile) {
+    const jump = pendingAnnotationJump;
+    pendingAnnotationJump = null;
+    const targetEl = primary.querySelector('.pdf-hl-rect[data-ann-id="' + CSS.escape(jump.id) + '"]');
+    if (targetEl) targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    else showToast("无法唯一定位这条修改意见，请核对当前 PDF。", "warn");
+  }
+  if (pendingReviewItemJumpIdx >= 0 && primary?.dataset.loadedPdf) {
+    const rIdx = pendingReviewItemJumpIdx;
+    pendingReviewItemJumpIdx = -1;
+    const targetEl = primary.querySelector('.pdf-hl-rect[data-review-idx="' + rIdx + '"]');
+    if (targetEl) targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    else showToast("当前 PDF 中暂未定位到 R" + (rIdx + 1) + " 对应文本（可能位于其他文件或已更改）", "warn");
+  }
+}
+
+function scrollToPdfReviewItem(idx) {
+  if (idx < 0 || idx >= (fullReviewState.items || []).length) return;
+  if (layout.showPdfReviewMarks === false) {
+    layout.showPdfReviewMarks = true;
+    saveLayout();
+  }
+  if (!layout.showPreview) {
+    layout.showPreview = true;
+    applyLayout();
+  }
+  state.rawPdfMode = false;
+  setPreviewMode("pdf");
+  selectPane("previewPane");
+  pendingReviewItemJumpIdx = idx;
+  if (!state.activePdf && state.pdfFiles.length) {
+    openPdf(state.pdfFiles[0], true);
+    return;
+  }
+  renderPdfAnnotationHighlights();
 }
 
 function scrollToPdfAnnotationHighlight(annId) {
@@ -388,10 +733,8 @@ function syncIllustratorPresetWithTargetJournal(j) {
   const id = j.id || "";
   if (id.startsWith("ieee-")) {
     $("ilPresetSelect").value = j.columns === 1 ? "ieee-single" : "ieee-double";
-    if ($("ilPaletteSelect")) $("ilPaletteSelect").value = "ieee-classic";
   } else if (id.startsWith("nature-")) {
     $("ilPresetSelect").value = j.columns === 1 ? "nature-single" : "nature-double";
-    if ($("ilPaletteSelect")) $("ilPaletteSelect").value = "nature-slate";
   } else if (id === "cvpr" || id === "neurips" || id === "icml" || id === "iclr") {
     $("ilPresetSelect").value = "cvpr-double";
   }

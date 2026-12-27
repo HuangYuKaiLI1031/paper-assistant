@@ -19,7 +19,7 @@ const folder = values.dir ? path.resolve(values.dir) : "";
 const logDir = path.join(os.homedir(), ".paper-assistant", "logs");
 const log = path.join(logDir, "server-" + port + ".log");
 
-async function probe(id) {
+async function probe(id, allowUpgradeRestart = false) {
   let res;
   try {
     res = await fetch(address + "/health", { signal: AbortSignal.timeout(1600), redirect: "error" });
@@ -30,7 +30,22 @@ async function probe(id) {
   const info = await res.json().catch(() => null);
   if (!res.ok || info?.service !== "paper-assistant" || info?.version !== 2)
     throw Error("端口已被其他服务占用，请用 --port 指定空闲端口。");
-  if (info.buildId !== id) throw Error("此端口正在运行旧版工作台。请先保存并关闭旧服务，再重新启动。");
+  if (info.buildId !== id) {
+    if (allowUpgradeRestart && info.idle === true && Number.isInteger(info.pid) && info.pid > 0) {
+      try {
+        process.kill(info.pid);
+        for (let w = 0; w < 12; w++) {
+          await delay(200);
+          try {
+            await fetch(address + "/health", { signal: AbortSignal.timeout(400) });
+          } catch (err) {
+            if (err.cause?.code === "ECONNREFUSED") return false;
+          }
+        }
+      } catch {}
+    }
+    throw Error("此端口正在运行旧版工作台。请先保存并关闭旧服务，再重新启动。");
+  }
   return true;
 }
 async function launch() {
@@ -98,7 +113,7 @@ async function main() {
   if (folder && !statSync(folder, { throwIfNoEntry: false })?.isDirectory())
     throw Error("论文目录不存在 " + folder);
   const id = build(true);
-  if (!(await probe(id))) {
+  if (!(await probe(id, true))) {
     const child = await launch();
     for (let i = 0; i < 60; i++) {
       await delay(250);

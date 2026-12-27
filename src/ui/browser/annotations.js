@@ -524,10 +524,73 @@ function annotationStatus(message, error = false) {
 function annotationBusy(busy) {
   lbState.submitting = busy;
   for (const id of ["lbCanvasWrap", "lbAnnotList", "lbPinQuickChips"]) $(id).inert = busy;
-  for (const id of ["lbGlobalNoteInput", "lbClearAnnotsBtn", "lbOpenInAiBtn", "lbReloadBtn", "lbCloseBtn"])
-    $(id).disabled = busy;
+  for (const id of [
+    "lbGlobalNoteInput",
+    "lbClearAnnotsBtn",
+    "lbOpenInAiBtn",
+    "lbReloadBtn",
+    "lbCloseBtn",
+    "lbBindingSelect",
+  ])
+    if ($(id)) $(id).disabled = busy;
   for (const id of ["lbSubmitChatAgentBtn", "lbSubmitIllustratorBtn", "lbSaveMode"])
     $(id).disabled = busy || !lbState.context?.sourceVersion;
+}
+
+function renderLightboxFigureBinding(ctx) {
+  const box = $("lbBindingBox");
+  const sum = $("lbBindingSummary");
+  const sel = $("lbBindingSelect");
+  if (!box || !sum || !sel) return;
+  if (!ctx) {
+    box.style.display = "none";
+    sel.hidden = true;
+    sel.replaceChildren();
+    return;
+  }
+  if (ctx.ambiguousBinding) {
+    box.style.display = "flex";
+    sum.innerHTML =
+      '<span style="color:var(--warn);font-weight:700;">⚠ 检测到多候选图注绑定：</span>' +
+      escapeHtml(ctx.ambiguityReason || "请先选择对应的分图与图注，避免误送错误图注给模型");
+    sel.hidden = false;
+    sel.replaceChildren(new Option("-- 请选择实际对应的子图与图注 --", ""));
+    for (const c of ctx.candidateBindings || []) {
+      const label =
+        (c.panelId ? "图 " + c.panelId + " · " : "") +
+        (c.label ? "[" + c.label + "] " : "") +
+        (c.caption || "(无图注)").slice(0, 80);
+      sel.add(new Option(label, c.id));
+    }
+    sel.add(new Option("不附带任何图注（仅按圈选要求修改）", "omit"));
+    return;
+  }
+  sel.hidden = true;
+  sel.replaceChildren();
+  const occ = ctx.occurrences?.[0];
+  if (!occ) {
+    box.style.display = "none";
+    return;
+  }
+  box.style.display = "flex";
+  const parts = [];
+  if (occ.panelId) {
+    parts.push("<b>图 " + escapeHtml(occ.panelId) + (occ.isCrossColumn ? " (跨栏)" : "") + "</b>");
+  }
+  if (occ.caption) {
+    parts.push((occ.subLetter ? "分图注: " : "图注: ") + escapeHtml(occ.caption.slice(0, 68)));
+  }
+  if (occ.parentCaption && occ.parentCaption !== occ.caption) {
+    parts.push("总图注: " + escapeHtml(occ.parentCaption.slice(0, 48)));
+  }
+  const subCnt = ctx.subMentions?.length || 0;
+  const parCnt = ctx.parentMentions?.length || 0;
+  if (subCnt || parCnt) {
+    parts.push("引用: 子图 " + subCnt + " / 总图 " + parCnt);
+  } else if (ctx.proseMentions?.length) {
+    parts.push("引用: " + ctx.proseMentions.length + " 处");
+  }
+  sum.innerHTML = parts.join(" · ");
 }
 
 function figureSaveHint(select, hint, paths) {
@@ -561,6 +624,7 @@ async function openFigureLightbox(relPath, scope = "paper") {
   lbState.figurePath = relPath;
   lbState.scope = scope;
   lbState.context = null;
+  renderLightboxFigureBinding(null);
   $("lbSaveMode").value = "copy";
   $("lbSaveHint").textContent = "";
   lbState.selectedAnnId = "";
@@ -593,6 +657,7 @@ async function openFigureLightbox(relPath, scope = "paper") {
     await imgEl.decode();
     if (generation !== lbState.generation) return;
     lbState.context = data;
+    renderLightboxFigureBinding(data.context);
     updateSaveMode();
     annotationStatus("源稿 · " + data.context.masterVectorPath);
     annotationBusy(lbState.submitting);
@@ -762,6 +827,15 @@ async function submitFigureVisualAnnotations(review) {
     $("lbGlobalNoteInput").focus();
     return;
   }
+  let selectedBindingId;
+  if (source.context?.ambiguousBinding) {
+    selectedBindingId = $("lbBindingSelect")?.value || "";
+    if (!selectedBindingId) {
+      showToast("请先选择该图对应的分图与图注候选，未经选择不会向模型发送可能错误的图注", "warn", 3800);
+      $("lbBindingSelect")?.focus();
+      return;
+    }
+  }
   annotationBusy(true);
   annotationStatus("正在定位图稿中的对象并生成修改方案…");
   let handle;
@@ -769,6 +843,7 @@ async function submitFigureVisualAnnotations(review) {
     const plan = await requestAnnotationPlan(source, {
       figurePath: lbState.figurePath,
       mode: "illustrator",
+      ...(selectedBindingId ? { selectedBindingId } : {}),
       annotations,
       globalNote: globalNote || undefined,
       agent: aiState.selectedAgent !== "all" ? aiState.selectedAgent : undefined,

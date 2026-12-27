@@ -48,6 +48,27 @@ export const domainVenues = z
   .max(20)
   .refine((ids) => new Set(ids).size === ids.length);
 export const publicationYears = z.number().int().min(1).max(100);
+export const submissionStage = z.enum(["initial", "discussion", "revision", "camera_ready"]);
+export const submissionArticleType = z.enum(["regular", "challenge", "resubmission", "short", "survey"]);
+export const submissionRule = z.object({
+  id: z.string().min(1).max(200),
+  edition: z.string().max(32).optional(),
+  articleTypes: z.array(submissionArticleType).optional(),
+  stages: z.array(submissionStage).optional(),
+  authority: z.enum(["official", "advisory", "unverified"]),
+  strength: z.enum(["required", "advisory", "exempt", "unverified"]),
+  measure: z.enum([
+    "mainPdfPagesIncludingReferences",
+    "mainTextPagesExcludingReferences",
+    "referencePages",
+    "abstractWords",
+  ]),
+  max: z.number().positive().optional(),
+  source: z.string().max(1024).optional(),
+  section: z.string().max(64).optional(),
+  verifiedOn: z.string().max(32).optional(),
+  scopeNote: z.string().max(1000),
+});
 const localFields = {
   paperName: z.string().max(1024),
   mainTexFile: z
@@ -56,6 +77,8 @@ const localFields = {
     .regex(/^(?:.*\.tex)?$/i),
   targetJournalId: id,
   activeTemplateId: id,
+  submissionStage,
+  submissionArticleType,
   domainTopic: z.string().max(16000),
   domainJournalIds: domainVenues,
   domainCollectLimit: domainCount,
@@ -77,8 +100,13 @@ export const journalFields = z.object({
   shortName: z.string().max(100),
   publisher: z.string().max(256),
   category: z.enum(["conference", "journal"]),
+  reviewModel: z.enum(["double_blind", "single_blind", "optional_double_blind"]).optional(),
   issn: z.string().max(50).optional(),
+  edition: z.string().max(32).optional(),
   columns: z.union([z.literal(1), z.literal(2)]),
+  maxPages: z.number().positive().max(500).optional(),
+  abstractMaxWords: z.number().positive().max(5000).optional(),
+  officialSourceUrl: z.string().max(1024).optional(),
   texClass: z.string().regex(/^[\w.-]+$/),
   texClassOptions: z.string().regex(/^[\w=,.:\s-]*$/),
   bibStyle: z.string().regex(/^[\w.-]+$/),
@@ -87,8 +115,8 @@ export const journalCreate = journalFields.partial().required({ name: true });
 export const journal = journalFields.extend({
   id: id.min(1),
   venueSearchQuery: z.string(),
-  maxPages: z.number().positive().optional(),
-  abstractMaxWords: z.number().positive().optional(),
+  advisoryAbstractWords: z.number().positive().optional(),
+  submissionRules: z.array(submissionRule).optional(),
   extraPackages: z.array(z.string()),
   abstractBeforeMaketitle: z.boolean(),
   figureSpec: z.object({

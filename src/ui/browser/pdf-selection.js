@@ -345,7 +345,6 @@ function updatePdfMenu() {
   const { snap, index, range } = pdfPick;
   menu.classList.add("pdf-range-active");
   $("selSourceBtn").hidden = false;
-  $("selStashBtn").hidden = false;
   const [first, last] = selectedPdfGroups(pdfPick);
   const count = first && last ? last.rank - first.rank + 1 : 0;
   const whole =
@@ -438,7 +437,7 @@ function setPdfPickMode(mode, persist = true) {
     } catch {}
     showToast(
       mode === "sentence"
-        ? "单击选句，双击选词，三击选段。Shift 连选，Ctrl 分别加入批注篮。"
+        ? "单击选句，双击选词，三击选段。Shift 连选，Ctrl 点击快速添加黄标修改意见。"
         : "拖动选择文字，双击选词，三击选段。",
       "ok",
       3200,
@@ -683,12 +682,6 @@ $("selCopyBtn").onclick = async () => {
     showToast("已复制选中文字", "ok", 1500);
   } catch {
     showToast("浏览器未允许写入剪贴板，请按 Ctrl + C 复制。", "warn");
-  }
-};
-$("selStashBtn").onclick = () => {
-  if (stashPdfSelection({ ...currentSelectionCtx })) {
-    hideSelectionPopovers();
-    resetPdfSelection();
   }
 };
 $("selSourceBtn").onclick = async () => {

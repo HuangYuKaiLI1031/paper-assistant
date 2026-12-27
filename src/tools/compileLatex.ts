@@ -24,8 +24,18 @@ export interface CompileLatexInput {
   signal?: AbortSignal;
 }
 
+export interface MissingCharacterSummary {
+  count: number;
+  uniqueCount: number;
+  glyphs: string[];
+  fonts: string[];
+  hasCjk: boolean;
+  suggestion: string;
+}
+
 export interface CompileLatexResult {
   success: boolean;
+  deliverable?: boolean;
   pdfPath: string | null;
   previousPdfPath?: string;
   incompletePdfPath?: string;
@@ -34,17 +44,79 @@ export interface CompileLatexResult {
   command: string;
   errors: string[];
   warnings: string[];
+  missingCharacters?: MissingCharacterSummary;
   rawOutputTail: string;
 }
 
-function parseLatexOutput(output: string): { errors: string[]; warnings: string[] } {
+function isCjkCodePoint(cp: number | undefined): boolean {
+  return (
+    cp !== undefined &&
+    ((cp >= 0x2e80 && cp <= 0x9fff) ||
+      (cp >= 0xf900 && cp <= 0xfaff) ||
+      (cp >= 0x3000 && cp <= 0x303f) ||
+      (cp >= 0xff00 && cp <= 0xffef) ||
+      (cp >= 0x20000 && cp <= 0x2fa1f))
+  );
+}
+
+function parseLatexOutput(output: string): {
+  errors: string[];
+  warnings: string[];
+  missingCharacters?: MissingCharacterSummary;
+} {
   const lines = output.split(/\r?\n/);
   const errors: string[] = [];
   const warnings: string[] = [];
+  const missingGlyphs: string[] = [];
+  const missingFonts: string[] = [];
+  let missingCount = 0;
+  let missingHasCjk = false;
 
-  for (const line of lines) {
-    const trimmed = line.trim();
+  for (let i = 0; i < lines.length; i++) {
+    let trimmed = lines[i].trim();
     if (!trimmed) continue;
+
+    if (
+      trimmed.startsWith("Missing character:") &&
+      !trimmed.endsWith("!") &&
+      i + 1 < lines.length &&
+      lines[i + 1].trim() &&
+      !/^(?:Missing character:|! |LaTeX |Package |Overfull |Underfull |\()/.test(lines[i + 1].trim())
+    ) {
+      trimmed += lines[++i].trim();
+    }
+
+    if (/^Missing character:\s+/i.test(trimmed)) {
+      missingCount++;
+      const m = trimmed.match(/^Missing character:\s*There is no\s+(.+?)\s+in font\s+(.+?)(?:!|$)/i);
+      if (m) {
+        const rawGlyph = m[1].trim();
+        let glyph = rawGlyph;
+        let cp: number | undefined;
+        const uMatch = rawGlyph.match(/^(.+?)\s*\(U\+([0-9A-Fa-f]{4,6})\)$/);
+        const caretMatch = rawGlyph.match(/^\^\^\^\^([0-9a-fA-F]{4})$/);
+        if (uMatch) {
+          glyph = uMatch[1].trim();
+          cp = parseInt(uMatch[2], 16);
+        } else if (caretMatch) {
+          cp = parseInt(caretMatch[1], 16);
+          glyph = String.fromCodePoint(cp);
+        } else {
+          cp = glyph.codePointAt(0);
+        }
+        if (isCjkCodePoint(cp) || Array.from(glyph).some((ch) => isCjkCodePoint(ch.codePointAt(0)))) {
+          missingHasCjk = true;
+        }
+        if (glyph && !missingGlyphs.includes(glyph)) missingGlyphs.push(glyph);
+        const cleanFont = m[2]
+          .replace(/:mapping=[^;\s]+;?/g, "")
+          .replace(/;$/, "")
+          .replace(/^\[|\]$/g, "")
+          .trim();
+        if (cleanFont && !missingFonts.includes(cleanFont)) missingFonts.push(cleanFont);
+      }
+      continue;
+    }
 
     // file:line: error format (from -file-line-error) or standard ! error
     if (/^.+:\d+:\s+/.test(trimmed) || trimmed.startsWith("! ")) {
@@ -59,11 +131,38 @@ function parseLatexOutput(output: string): { errors: string[]; warnings: string[
     }
   }
 
+  let missingCharacters: MissingCharacterSummary | undefined;
+  const dedupWarnings = [...new Set(warnings)].sort(
+    (a, b) => Number(/undefined/i.test(b)) - Number(/undefined/i.test(a)),
+  );
+
+  if (missingCount > 0) {
+    const suggestion = missingHasCjk
+      ? "建议改用 XeLaTeX/LuaLaTeX 并加载 ctex 宏包（如 \\usepackage[UTF8]{ctex} 或 ctexart 文档类），或通过 xeCJK 指定本机中文字体；英文期刊模板请先确认是否允许中文字体包。"
+      : "当前字体缺少上述字符或符号，建议检查字体配置、编码宏包或更换覆盖该 Unicode 字符集的字体。";
+    const glyphSample =
+      missingGlyphs.slice(0, 12).join("、") +
+      (missingGlyphs.length > 12 ? ` 等 ${missingGlyphs.length} 种字符` : "");
+    const fontSample = missingFonts.slice(0, 3).join("、") || "当前字体";
+    const mergedWarning =
+      `Missing character 缺字告警：共 ${missingCount} 处字符在字体 ${fontSample} 中缺失` +
+      (missingGlyphs.length ? `（涉及 ${missingGlyphs.length} 种字符：${glyphSample}）` : "") +
+      `，PDF 中将空白或显示替代符，不可直接交付。${suggestion}`;
+    dedupWarnings.unshift(mergedWarning);
+    missingCharacters = {
+      count: missingCount,
+      uniqueCount: missingGlyphs.length,
+      glyphs: missingGlyphs,
+      fonts: missingFonts,
+      hasCjk: missingHasCjk,
+      suggestion,
+    };
+  }
+
   return {
     errors: [...new Set(errors)].slice(0, 50),
-    warnings: [...new Set(warnings)]
-      .sort((a, b) => Number(/undefined/i.test(b)) - Number(/undefined/i.test(a)))
-      .slice(0, 50),
+    warnings: dedupWarnings.slice(0, 50),
+    missingCharacters,
   };
 }
 
@@ -128,6 +227,7 @@ async function runCompile(input: CompileLatexInput): Promise<CompileLatexResult>
   if (!existsSync(resolvedTex)) {
     return {
       success: false,
+      deliverable: false,
       pdfPath: null,
       command: "",
       errors: [`File not found: ${resolvedTex}`],
@@ -187,6 +287,7 @@ async function runCompile(input: CompileLatexInput): Promise<CompileLatexResult>
     if (existsSync(log)) {
       const final = parseLatexOutput(readFileSync(log, "utf8"));
       parsed.warnings = final.warnings;
+      parsed.missingCharacters = final.missingCharacters ?? parsed.missingCharacters;
       parsed.errors = [...new Set([...parsed.errors, ...final.errors])].slice(0, 50);
     }
     return parsed;
@@ -199,14 +300,16 @@ async function runCompile(input: CompileLatexInput): Promise<CompileLatexResult>
       timeout: 120_000,
     });
     const combined = `${stdout}\n${stderr}`;
-    const { errors, warnings } = diagnostics(combined);
+    const { errors, warnings, missingCharacters } = diagnostics(combined);
     const pdfExists = existsSync(expectedPdf);
 
     if (fileVersion(resolvedTex) !== sourceVersion) errors.push("编译期间主文件发生变化，请重新编译");
     if (!pdfExists) errors.push("未生成 PDF，请查看编译日志");
     const success = pdfExists && errors.length === 0;
+    const deliverable = success && !missingCharacters;
     return {
       success,
+      deliverable,
       sourceVersion,
       generatedAt: success ? statSync(expectedPdf).mtimeMs : undefined,
       pdfPath: success ? expectedPdf : null,
@@ -217,18 +320,20 @@ async function runCompile(input: CompileLatexInput): Promise<CompileLatexResult>
       command: commandStr,
       errors,
       warnings,
+      ...(missingCharacters ? { missingCharacters } : {}),
       rawOutputTail: combined.slice(-3000),
     };
   } catch (err: unknown) {
     const e = err as { stdout?: string; stderr?: string; message?: string };
     const combined = `${e.stdout ?? ""}\n${e.stderr ?? ""}\n${e.message ?? ""}`;
-    const { errors, warnings } = diagnostics(combined);
+    const { errors, warnings, missingCharacters } = diagnostics(combined);
     if (errors.length === 0 && e.message) {
       errors.push(e.message);
     }
 
     return {
       success: false,
+      deliverable: false,
       pdfPath: null,
       sourceVersion,
       previousPdfPath:
@@ -238,6 +343,7 @@ async function runCompile(input: CompileLatexInput): Promise<CompileLatexResult>
       command: commandStr,
       errors,
       warnings,
+      ...(missingCharacters ? { missingCharacters } : {}),
       rawOutputTail: combined.slice(-3000),
     };
   }

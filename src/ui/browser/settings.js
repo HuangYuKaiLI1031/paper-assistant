@@ -209,6 +209,7 @@ function renderAllInlineRoleBars() {
   renderInlineRoleBar("inlineRoleChat", "chat", "新会话模型");
   renderInlineRoleBar("inlineRoleReview", "full_review", "审阅模型");
   renderInlineRoleBar("inlineRoleIllustrator", "illustrator", "绘图模型");
+  renderInlineRoleBar("inlineRoleSubmission", "full_review", "投稿助手");
 }
 
 // --- Configuration Center Modal Logic ---
@@ -230,7 +231,12 @@ async function openConfigCenterModal(initialTab = "journal") {
   const request = ++configRequest;
   // Reopening can otherwise expose the last workspace's choices until the
   // request resolves, overwriting a new selection or binding an old one.
-  const journalControls = [$("cfgJournalSelect"), $("cfgBindJournalOnlyBtn")];
+  const journalControls = [
+    $("cfgJournalSelect"),
+    $("cfgSubmissionStageSelect"),
+    $("cfgArticleTypeSelect"),
+    $("cfgBindJournalOnlyBtn"),
+  ];
   for (const control of journalControls) control.disabled = true;
   $("cfgJournalSelect").replaceChildren(new Option("正在读取目标期刊…", ""));
   switchConfigTab(initialTab);
@@ -281,25 +287,139 @@ async function openConfigCenterModal(initialTab = "journal") {
   renderAllInlineRoleBars();
 }
 
+function evaluateClientVenueRules(j, stage, articleType, trialPages) {
+  const rules = Array.isArray(j.submissionRules) ? j.submissionRules : [];
+  const pick = (measures) => {
+    let best = null;
+    for (const r of rules) {
+      if (!measures.includes(r.measure)) continue;
+      if (Array.isArray(r.articleTypes) && !r.articleTypes.includes(articleType)) continue;
+      if (Array.isArray(r.stages) && !r.stages.includes(stage)) continue;
+      const score = (Array.isArray(r.articleTypes) ? 2 : 0) + (Array.isArray(r.stages) ? 1 : 0);
+      if (!best || score > best.score) best = { r, score };
+    }
+    return best ? best.r : null;
+  };
+  const pageRule =
+    pick(["mainPdfPagesIncludingReferences", "mainTextPagesExcludingReferences"]) ||
+    (j.maxPages
+      ? {
+          authority: j.custom ? "unverified" : "official",
+          strength: j.custom ? "advisory" : "required",
+          measure:
+            j.category === "conference"
+              ? "mainTextPagesExcludingReferences"
+              : "mainPdfPagesIncludingReferences",
+          max: j.maxPages,
+          source: j.officialSourceUrl,
+          scopeNote: j.custom ? "用户自定义页数上限（未附官方条款）" : "上限 " + j.maxPages + " 页",
+        }
+      : {
+          authority: "unverified",
+          strength: "unverified",
+          measure:
+            j.category === "conference"
+              ? "mainTextPagesExcludingReferences"
+              : "mainPdfPagesIncludingReferences",
+          source: j.officialSourceUrl,
+          scopeNote: "暂无已核实页数上限（待查）",
+        });
+  const refRule = pick(["referencePages"]);
+  const absRule =
+    pick(["abstractWords"]) ||
+    (j.abstractMaxWords
+      ? {
+          authority: j.custom ? "unverified" : "official",
+          strength: j.custom ? "advisory" : "required",
+          max: j.abstractMaxWords,
+          scopeNote: j.custom
+            ? "用户自定义摘要上限 " + j.abstractMaxWords + " 词（未附官方条款）"
+            : "摘要 ≤" + j.abstractMaxWords + " 词（官方）",
+        }
+      : j.advisoryAbstractWords
+        ? {
+            authority: "advisory",
+            strength: "advisory",
+            max: j.advisoryAbstractWords,
+            scopeNote: "摘要参考约 " + j.advisoryAbstractWords + " 词（写作建议）",
+          }
+        : {
+            authority: "unverified",
+            strength: "unverified",
+            scopeNote: "摘要词数上限暂无依据（待查）",
+          });
+  let pageCheck = null;
+  if (Number.isFinite(trialPages) && trialPages > 0) {
+    if (pageRule.strength === "exempt") {
+      pageCheck = { kind: "note", text: "ℹ 当前阶段免套初投硬性页数上限：" + pageRule.scopeNote };
+    } else if (pageRule.strength === "required" && pageRule.max) {
+      const scope = pageRule.measure === "mainTextPagesExcludingReferences" ? "正文页数" : "含参考文献总页数";
+      pageCheck =
+        trialPages > pageRule.max
+          ? {
+              kind: "err",
+              text:
+                "⚠ 页数超限：当前输入 " +
+                trialPages +
+                " 页 > 官方" +
+                scope +
+                "上限 " +
+                pageRule.max +
+                " 页（超出 " +
+                (trialPages - pageRule.max) +
+                " 页）",
+            }
+          : {
+              kind: "ok",
+              text:
+                "✓ 符合官方" +
+                scope +
+                "上限：当前 " +
+                trialPages +
+                " 页 ≤ " +
+                pageRule.max +
+                " 页" +
+                (refRule && refRule.max ? "（参考文献另计 ≤" + refRule.max + " 页）" : ""),
+            };
+    } else {
+      pageCheck = { kind: "note", text: "ℹ 未设官方硬性页数拦截：" + pageRule.scopeNote };
+    }
+  }
+  return { pageRule, refRule, absRule, pageCheck };
+}
+
 function renderConfigJournalPanel() {
   const sel = $("cfgJournalSelect");
+  const stageSel = $("cfgSubmissionStageSelect");
+  const typeSel = $("cfgArticleTypeSelect");
+  const trialInput = $("cfgTrialPagesInput");
   const curId = (cfgState.paperConfig && cfgState.paperConfig.targetJournalId) || "";
+  stageSel.value = (cfgState.paperConfig && cfgState.paperConfig.submissionStage) || "initial";
+  typeSel.value = (cfgState.paperConfig && cfgState.paperConfig.submissionArticleType) || "regular";
+  const curPages = (state.activePdf && pdfLayoutMap[state.activePdf]?.pages?.length) || 0;
+  trialInput.placeholder = curPages > 0 ? "当前 " + curPages + " 页" : "试算页数";
+
+  const allVenues = cfgState.journals || [];
+  const renderOption = (j) =>
+    '<option value="' +
+    escapeHtml(j.id) +
+    '"' +
+    (j.id === curId ? " selected" : "") +
+    ">" +
+    escapeHtml(j.name) +
+    (j.edition ? " · " + escapeHtml(j.edition) + " 届" : "") +
+    (j.custom ? "（自定义）" : "") +
+    "</option>";
+  const journalItems = allVenues.filter((j) => j.category !== "conference");
+  const confItems = allVenues.filter((j) => j.category === "conference");
   sel.innerHTML =
-    '<option value="">-- 未指定目标期刊（通用学术论文规范） --</option>' +
-    (cfgState.journals || [])
-      .map(
-        (j) =>
-          '<option value="' +
-          escapeHtml(j.id) +
-          '"' +
-          (j.id === curId ? " selected" : "") +
-          ">[" +
-          (j.category === "conference" ? "顶会" : "期刊") +
-          "] " +
-          escapeHtml(j.name) +
-          "</option>",
-      )
-      .join("");
+    '<option value="">-- 未指定目标刊会（通用学术论文规范） --</option>' +
+    (journalItems.length
+      ? '<optgroup label="学术期刊">' + journalItems.map(renderOption).join("") + "</optgroup>"
+      : "") +
+    (confItems.length
+      ? '<optgroup label="学术会议">' + confItems.map(renderOption).join("") + "</optgroup>"
+      : "");
 
   const nonDiffTex = state.texFiles.filter((f) => !/paper_diff|_gitdiff/i.test(f));
   const defEntry = pickDefaultEntryTex();
@@ -321,7 +441,7 @@ function renderConfigJournalPanel() {
     const j = (cfgState.journals || []).find((x) => x.id === pickedId);
     if (!j) {
       $("cfgJournalDetailBox").innerHTML =
-        '<span style="color:var(--muted);">选择上方任一目标期刊或顶会后，可查看其排版规格、图表引用规范、本机 TeX 宏包就绪状态，并可一键套用或切换模板。</span>';
+        '<span style="color:var(--muted);">选择上方任一目标期刊或学术会议后，可按投稿阶段与稿件类型核对官方规则依据、图表引用规范与本机 TeX 宏包就绪状态。</span>';
       return;
     }
     const tplSt = (cfgState.templatesStatus || []).find((t) => t.journalId === j.id);
@@ -339,8 +459,31 @@ function renderConfigJournalPanel() {
       badge(j.texClass + ".cls", tplSt?.classInstalledInTexSystem) +
       " · " +
       badge(j.bibStyle + ".bst", tplSt?.bibStyleAvailable);
+    const activePages = (state.activePdf && pdfLayoutMap[state.activePdf]?.pages?.length) || NaN;
+    const trialVal = trialInput.value.trim() ? Number(trialInput.value.trim()) : activePages;
+    const ev = evaluateClientVenueRules(j, stageSel.value, typeSel.value, trialVal);
+    const kindBadge =
+      j.category === "conference"
+        ? "学术会议" + (j.edition ? " · " + escapeHtml(j.edition) + " 届" : "")
+        : "学术期刊";
+    const srcUrl = ev.pageRule.source || j.officialSourceUrl;
+    const srcLink = srcUrl
+      ? ' · <a href="' +
+        escapeHtml(srcUrl) +
+        '" target="_blank" rel="noopener noreferrer" style="color:var(--accent);">官方指南依据</a>' +
+        (ev.pageRule.verifiedOn ? "（" + escapeHtml(ev.pageRule.verifiedOn) + " 核对）" : "")
+      : "";
+    const checkHtml = ev.pageCheck
+      ? '<div style="margin-top:4px;font-weight:600;color:var(--' +
+        (ev.pageCheck.kind === "err" ? "err" : ev.pageCheck.kind === "ok" ? "ok" : "muted") +
+        ');">' +
+        escapeHtml(ev.pageCheck.text) +
+        "</div>"
+      : "";
     $("cfgJournalDetailBox").innerHTML =
-      "<div><b>文档类与参数</b>：<code>\\documentclass[" +
+      "<div><b>类别</b>：" +
+      kindBadge +
+      " · <b>文档类与参数</b>：<code>\\documentclass[" +
       escapeHtml(j.texClassOptions) +
       "]{" +
       escapeHtml(j.texClass) +
@@ -349,20 +492,29 @@ function renderConfigJournalPanel() {
       "</code> · " +
       clsBadge +
       "</div>" +
+      "<div><b>当前阶段规则</b>：" +
+      escapeHtml(ev.pageRule.scopeNote) +
+      (ev.refRule ? "；" + escapeHtml(ev.refRule.scopeNote) : "") +
+      " · " +
+      escapeHtml(ev.absRule.scopeNote) +
+      srcLink +
+      "</div>" +
       "<div><b>版面与插图规格</b>：" +
       (j.columns === 2 ? "双栏" : "单栏") +
-      (j.maxPages ? " · 常规上限 " + j.maxPages + " 页" : "") +
-      (j.abstractMaxWords ? " · 摘要 ≤" + j.abstractMaxWords + " 词" : "") +
       " · 插图单栏宽 " +
       j.figureSpec.singleColMm +
       "mm / 通栏宽 " +
       j.figureSpec.doubleColMm +
       "mm</div>" +
-      "<div><b>该刊写作规范</b>：" +
+      "<div><b>写作参考</b>：" +
       escapeHtml(j.writingConventions.styleNotes) +
-      "</div>";
+      "</div>" +
+      checkHtml;
   };
   sel.onchange = updateDetail;
+  stageSel.onchange = updateDetail;
+  typeSel.onchange = updateDetail;
+  trialInput.oninput = updateDetail;
   $("cfgSwitchEntryTexSelect").onchange = updateDetail;
   updateDetail();
 }
@@ -378,18 +530,24 @@ $("cjCreateSaveBtn").onclick = async () => {
     showToast("请填写期刊或会议名称", "warn");
     return;
   }
+  const maxPagesRaw = $("cjMaxPagesInput").value.trim();
+  const abstractMaxRaw = $("cjAbstractMaxInput").value.trim();
+  const payload = {
+    name,
+    shortName: $("cjShortInput").value.trim() || name,
+    category: $("cjCategorySelect").value === "conference" ? "conference" : "journal",
+    issn: $("cjIssnInput").value.trim(),
+    columns: Number($("cjColsSelect").value),
+    texClass: $("cjClassInput").value.trim() || "article",
+    texClassOptions: $("cjOptsInput").value.trim(),
+    bibStyle: $("cjBibInput").value.trim() || "unsrt",
+  };
+  if (maxPagesRaw && Number(maxPagesRaw) > 0) payload.maxPages = Number(maxPagesRaw);
+  if (abstractMaxRaw && Number(abstractMaxRaw) > 0) payload.abstractMaxWords = Number(abstractMaxRaw);
   const res = await fetch("/api/config/journal-create", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      name,
-      shortName: $("cjShortInput").value.trim() || name,
-      issn: $("cjIssnInput").value.trim(),
-      columns: Number($("cjColsSelect").value),
-      texClass: $("cjClassInput").value.trim() || "article",
-      texClassOptions: $("cjOptsInput").value.trim(),
-      bibStyle: $("cjBibInput").value.trim() || "unsrt",
-    }),
+    body: JSON.stringify(payload),
   });
   const data = await res.json();
   if (!res.ok || data.error) {
@@ -400,30 +558,33 @@ $("cjCreateSaveBtn").onclick = async () => {
   cfgState.paperConfig.targetJournalId = data.journal.id;
   $("cfgCustomJournalForm").style.display = "none";
   renderConfigJournalPanel();
-  showToast("已将「" + data.journal.shortName + "」加入助手通用期刊目录", "ok");
+  showToast("已将「" + data.journal.shortName + "」加入助手通用刊会目录", "ok");
 };
 
 $("cfgBindJournalOnlyBtn").onclick = async () => {
   try {
     const targetJournalId = $("cfgJournalSelect").value;
+    const submissionStage = $("cfgSubmissionStageSelect").value;
+    const submissionArticleType = $("cfgArticleTypeSelect").value;
     const res = await fetch("/api/config/paper", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ targetJournalId }),
+      body: JSON.stringify({ targetJournalId, submissionStage, submissionArticleType }),
     });
     const data = await res.json();
     if (res.ok) {
       cfgState.paperConfig = data.paperConfig;
       cfgState.targetJournal = data.targetJournal;
       updateTopBarConfigAndHighlightBadges();
+      if (typeof onSubmissionVenueChanged === "function") onSubmissionVenueChanged();
       showToast(
         data.targetJournal
-          ? "已绑定目标期刊：" + data.targetJournal.shortName + "（写作审阅与插图尺寸已自动对齐）"
-          : "已解除目标期刊绑定",
+          ? "已绑定目标：" + data.targetJournal.shortName + "（阶段规则、写作审阅与插图尺寸已同步）"
+          : "已解除目标刊会绑定",
         "ok",
         2800,
       );
-    } else showToast(data.error || "更新期刊绑定失败", "err");
+    } else showToast(data.error || "更新目标绑定失败", "err");
   } catch (error) {
     showToast(String(error), "err");
   }

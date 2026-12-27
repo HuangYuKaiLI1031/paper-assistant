@@ -612,11 +612,34 @@ $("editor").addEventListener("input", () => {
 });
 
 window.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    if ($("commandPaletteModal").classList.contains("open")) {
+      $("commandPaletteModal").classList.remove("open");
+    } else {
+      openCommandPalette();
+    }
+    return;
+  }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
     e.preventDefault();
     saveCurrentFile(false);
   } else if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && document.activeElement === $("editor")) {
     e.preventDefault();
     compileCurrent();
+  } else if (
+    e.key === "F6" &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !e.metaKey &&
+    !document.querySelector(".modal-backdrop.open, dialog[open]")
+  ) {
+    e.preventDefault();
+    if (document.activeElement === $("editor") || !layout.showEditor) {
+      $("compileBtn").focus();
+    } else {
+      $("editor").focus();
+    }
   }
 });

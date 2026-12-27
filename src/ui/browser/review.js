@@ -15,6 +15,8 @@ let fullReviewState = {
   agent: "",
   items: [],
   appliedHistory: [],
+  lastBatchAppliedItems: [],
+  lastWriteOutcome: null,
   qaLog: [],
   activeTaskId: "",
   pendingBatchCtx: null,
@@ -83,8 +85,164 @@ function renderReviewJournal() {
 function hasCurrentReviewContext() {
   if (!reviewJournalChanged()) return true;
   showToast($("frTargetNotice").textContent, "warn", 4800);
+  setReviewComposerCollapsed(false, false);
   $("frStartBtn").focus();
   return false;
+}
+
+let focusedReviewIdx = 0;
+const manuallyExpandedFoldSet = new Set();
+
+function setReviewComposerCollapsed(collapsed, persist = true) {
+  const c = Boolean(collapsed);
+  layout.frComposerCollapsed = c;
+  const comp = $("frComposer");
+  const body = $("frComposerBody");
+  const btn = $("frComposerToggleBtn");
+  if (comp) comp.classList.toggle("is-collapsed", c);
+  if (body) body.hidden = c;
+  if (btn) {
+    btn.setAttribute("aria-expanded", String(!c));
+    btn.textContent = c ? "展开配置 ▾" : "收起配置 ▴";
+    btn.classList.toggle("toggle-on", c);
+  }
+  if (persist) saveLayout();
+}
+
+if ($("frComposerToggleBtn")) {
+  $("frComposerToggleBtn").onclick = () => {
+    setReviewComposerCollapsed(!layout.frComposerCollapsed, true);
+  };
+}
+
+function syncReviewViewModeButtons() {
+  const diffBtn = $("frDiffStyleBtn");
+  if (diffBtn) {
+    const isSplit = (layout.frDiffStyle || "split") !== "inline";
+    diffBtn.classList.toggle("toggle-on", isSplit);
+    diffBtn.textContent = isSplit ? "对照视图" : "行内差异";
+  }
+  const foldBtn = $("frFoldDecidedBtn");
+  if (foldBtn) {
+    const folded = Boolean(layout.frFoldDecided);
+    foldBtn.classList.toggle("toggle-on", folded);
+    foldBtn.textContent = folded ? "已折同意" : "折叠已同意";
+  }
+}
+
+if ($("frDiffStyleBtn")) {
+  $("frDiffStyleBtn").onclick = () => {
+    layout.frDiffStyle = (layout.frDiffStyle || "split") === "inline" ? "split" : "inline";
+    saveLayout();
+    syncReviewViewModeButtons();
+    renderFullReviewList();
+  };
+}
+if ($("frFoldDecidedBtn")) {
+  $("frFoldDecidedBtn").onclick = () => {
+    layout.frFoldDecided = !layout.frFoldDecided;
+    manuallyExpandedFoldSet.clear();
+    saveLayout();
+    syncReviewViewModeButtons();
+    renderFullReviewList();
+  };
+}
+
+function focusAndScrollReviewCard(idx, alsoScrollPdf = true) {
+  if (idx < 0 || idx >= fullReviewState.items.length) return;
+  focusedReviewIdx = idx;
+  const item = fullReviewState.items[idx];
+  if (item && layout.frFoldDecided && item.decision === "agree") {
+    manuallyExpandedFoldSet.add(item.id || String(idx));
+    renderFullReviewList();
+  }
+  const box = $("frList");
+  if (box) {
+    box.querySelectorAll(".fr-item.focus-ring").forEach((el) => el.classList.remove("focus-ring"));
+    const card = box.querySelector('[data-review-idx="' + idx + '"]');
+    if (card) {
+      card.classList.add("focus-ring");
+      card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+  renderQuickReviewNavigator();
+  if (alsoScrollPdf) scrollToPdfReviewItem(idx);
+}
+
+function renderQuickReviewNavigator() {
+  const nav = $("frQuickNavBar");
+  const pillsBox = $("frQuickNavPills");
+  if (!nav || !pillsBox) return;
+  const items = fullReviewState.items || [];
+  if (items.length <= 1) {
+    nav.style.display = "none";
+    pillsBox.innerHTML = "";
+    return;
+  }
+  nav.style.display = "flex";
+  if (focusedReviewIdx >= items.length) focusedReviewIdx = 0;
+  pillsBox.innerHTML = items
+    .map((it, idx) => {
+      if (!matchesReviewQueueFilter(it)) return "";
+      const hasNote = Boolean(
+        it.decision === "note" || (it.pendingFeedback || "").trim() || (it.lastAuthorNote || "").trim(),
+      );
+      const cls =
+        "fr-qpill" +
+        (it.decision === "agree" ? " is-agreed" : hasNote ? " is-noted" : "") +
+        (idx === focusedReviewIdx ? " is-focused" : "");
+      return (
+        '<button type="button" class="' +
+        cls +
+        '" data-qnav-idx="' +
+        idx +
+        '" title="R' +
+        (idx + 1) +
+        " · " +
+        escapeHtml((it.category || "优化") + " — " + (it.issue || "").slice(0, 48)) +
+        '">R' +
+        (idx + 1) +
+        "</button>"
+      );
+    })
+    .join("");
+  for (const b of pillsBox.querySelectorAll("button[data-qnav-idx]")) {
+    b.onclick = () => focusAndScrollReviewCard(Number(b.dataset.qnavIdx), true);
+  }
+}
+
+if ($("frPrevItemBtn")) {
+  $("frPrevItemBtn").onclick = () => {
+    const items = fullReviewState.items || [];
+    if (!items.length) return;
+    for (let step = 1; step <= items.length; step++) {
+      const cand = (focusedReviewIdx - step + items.length) % items.length;
+      if (matchesReviewQueueFilter(items[cand])) {
+        focusAndScrollReviewCard(cand, true);
+        return;
+      }
+    }
+  };
+}
+if ($("frNextPendingBtn")) {
+  $("frNextPendingBtn").onclick = () => {
+    const items = fullReviewState.items || [];
+    if (!items.length) return;
+    for (let step = 1; step <= items.length; step++) {
+      const cand = (focusedReviewIdx + step) % items.length;
+      if (matchesReviewQueueFilter(items[cand]) && items[cand].decision !== "agree") {
+        focusAndScrollReviewCard(cand, true);
+        return;
+      }
+    }
+    for (let step = 1; step <= items.length; step++) {
+      const cand = (focusedReviewIdx + step) % items.length;
+      if (matchesReviewQueueFilter(items[cand])) {
+        focusAndScrollReviewCard(cand, true);
+        return;
+      }
+    }
+  };
 }
 
 $("frTargetBtn").onclick = () => openConfigCenterModal("journal");
@@ -106,26 +264,27 @@ function renderBatchAnnotationBasket() {
     return;
   }
   widget.style.display = "flex";
-  $("batchPillCount").textContent = "待改批注篮 (" + count + " 处)";
+  $("batchPillCount").textContent = "🟨 真人修改意见 (" + count + " 处)";
   $("batchGenerateAllBtn").textContent = "✦ 统一生成修改建议 (" + count + ") →";
-  $("batchDrawerTitle").textContent = "已暂存的论文修改批注（共 " + count + " 处 · 攒齐后统一生成）";
+  $("batchDrawerTitle").textContent =
+    "已暂存的真人修改意见（共 " + count + " 处 · 黄色高亮 · 攒齐后统一生成）";
 
   const listBox = $("batchAnnotList");
   listBox.innerHTML = stagedAnnotations
     .map(
       (ann, idx) =>
-        '<div class="batch-annot-row" data-jump-ann="' +
+        '<div class="batch-annot-row human-note-row" data-jump-ann="' +
         escapeHtml(ann.id) +
         '">' +
         '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
         '<div data-jump-lbl="' +
         escapeHtml(ann.id) +
-        '" title="点击在 PDF 预览中定位闪烁此处高亮批注" style="font-weight:700;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;">' +
-        "#" +
+        '" title="点击在 PDF 预览中定位闪烁此处黄色高亮修改意见" style="font-weight:700;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;">' +
+        '<span class="human-badge-inline">改' +
         (idx + 1) +
-        " " +
+        "</span> " +
         (annotationPageLabel(ann)
-          ? '<span class="fr-cat-pill" style="background:rgba(245,158,11,0.2);color:#f59e0b;">' +
+          ? '<span class="fr-cat-pill" style="background:rgba(250,204,21,0.28);color:#b45309;">' +
             annotationPageLabel(ann) +
             " ↗</span> "
           : "") +
@@ -136,13 +295,13 @@ function renderBatchAnnotationBasket() {
         "</div>" +
         '<button type="button" class="mini-btn danger" data-del-ann="' +
         escapeHtml(ann.id) +
-        '" title="移除此条批注">✕</button>' +
+        '" title="移除此条修改意见">✕</button>' +
         "</div>" +
         '<input data-edit-ann="' +
         escapeHtml(ann.id) +
         '" value="' +
         escapeHtml(ann.authorNote || "") +
-        '" placeholder="修改批注意见..." style="width:100%;padding:5px 8px;font-size:12px;" />' +
+        '" placeholder="填写你的修改意见..." style="width:100%;padding:5px 8px;font-size:12px;" />' +
         "</div>",
     )
     .join("");
@@ -334,6 +493,8 @@ async function applyWorkspaceSnapshot(snap, activeTasks) {
     agent: "",
     items: [],
     appliedHistory: [],
+    lastBatchAppliedItems: [],
+    lastWriteOutcome: null,
     qaLog: [],
     activeTaskId: snap && snap.activeReviewTaskId ? snap.activeReviewTaskId : "",
     pendingBatchCtx: null,
@@ -422,19 +583,144 @@ function switchAiSubTab(mode, persist = true) {
   $("aiTabChat").classList.toggle("active", mode === "chat");
   $("aiTabReview").classList.toggle("active", mode === "review");
   $("aiTabIllustrator").classList.toggle("active", mode === "illustrator");
+  if ($("aiTabSubmission")) $("aiTabSubmission").classList.toggle("active", mode === "submission");
   $("aiChatPanel").style.display = mode === "chat" ? "flex" : "none";
   $("aiFullReviewPanel").style.display = mode === "review" ? "flex" : "none";
   $("aiIllustratorPanel").style.display = mode === "illustrator" ? "flex" : "none";
+  if ($("aiSubmissionPanel")) {
+    $("aiSubmissionPanel").style.display = mode === "submission" ? "flex" : "none";
+  }
   if (mode === "illustrator") refreshIllustratorStatus(false, false);
-  if (mode === "review") renderReviewJournal();
+  if (mode === "submission") onOpenSubmissionTab();
+  if (mode === "review") {
+    renderReviewJournal();
+    syncReviewViewModeButtons();
+    if (!fullReviewState.items.length && !fullReviewState.summary && !fullReviewState.activeTaskId) {
+      setReviewComposerCollapsed(false, false);
+    } else {
+      setReviewComposerCollapsed(Boolean(layout.frComposerCollapsed), false);
+    }
+    void refreshReviewScopePreview();
+  }
   if (persist) scheduleSnapshotSave();
 }
 $("aiTabChat").onclick = () => switchAiSubTab("chat");
 $("aiTabReview").onclick = () => switchAiSubTab("review");
 $("aiTabIllustrator").onclick = () => switchAiSubTab("illustrator");
+if ($("aiTabSubmission")) $("aiTabSubmission").onclick = () => switchAiSubTab("submission");
 $("jumpFullReviewBtn").onclick = () => switchAiSubTab("review");
-$("frScopeSelect").onchange = scheduleSnapshotSave;
+$("frScopeSelect").onchange = () => {
+  scheduleSnapshotSave();
+  void refreshReviewScopePreview();
+};
 $("frReviewMode").onchange = scheduleSnapshotSave;
+
+let lastScopePreviewData = null;
+async function refreshReviewScopePreview() {
+  const bar = $("frScopePreviewBar");
+  if (!bar) return;
+  if (!state.texFiles?.length) {
+    bar.hidden = true;
+    lastScopePreviewData = null;
+    return;
+  }
+  const scopeMode = $("frScopeSelect").value;
+  let entryTex = "";
+  try {
+    entryTex = resolveReviewEntryTex() || "";
+  } catch {
+    entryTex = "";
+  }
+  try {
+    const res = await fetch(
+      "/api/ai/review-scope-preview?scopeMode=" +
+        encodeURIComponent(scopeMode) +
+        "&entryTex=" +
+        encodeURIComponent(entryTex),
+    );
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      bar.hidden = false;
+      $("frScopePreviewText").textContent = "⚠ 审阅范围待确认：" + (data.error || "请先选择主稿");
+      lastScopePreviewData = null;
+      return;
+    }
+    lastScopePreviewData = data;
+    bar.hidden = false;
+    const parts = [
+      "将提供 " +
+        (data.files || []).length +
+        " 个文件（" +
+        Number(data.totalChars || 0).toLocaleString("zh-CN") +
+        " 字符）",
+    ];
+    if (data.excludedFiles?.length) {
+      parts.push("已排除章节 " + data.excludedFiles.length + " 个");
+    }
+    if (data.redactedCommentCount > 0) {
+      parts.push("已过滤注释 " + data.redactedCommentCount + " 处");
+    }
+    parts.push(data.scopeVerified ? "✓ 已由编译记录核实" : "⚠ 未经最新编译核实");
+    $("frScopePreviewText").textContent = parts.join(" · ");
+  } catch {
+    bar.hidden = true;
+  }
+}
+
+$("frInspectScopeBtn").onclick = async () => {
+  await refreshReviewScopePreview();
+  const d = lastScopePreviewData;
+  if (!d) {
+    showToast("当前暂无可预览的 TeX 审阅范围", "warn");
+    return;
+  }
+  const summaryLines = [
+    "审阅模式：" + (d.scopeMode === "all" ? "目录内全部 TeX 文稿" : "主稿及实际参与的引用章节"),
+    "范围核实：" + d.verificationNote,
+    "论文目录：" + (d.paperDir || "-"),
+    d.codeDir ? "关联代码目录：" + d.codeDir + "（全文审阅不会读取或发送代码目录）" : "关联代码目录：未绑定",
+    "自动脱敏：已剥离 % 私有注释与 comment 环境共 " +
+      (d.redactedCommentCount || 0) +
+      " 处（保留原始行号映射）",
+    "",
+    "【将提供的 TeX 文件 (" + (d.files || []).length + ")】",
+    ...(d.files || []).map(
+      (f) =>
+        "• " +
+        f.file +
+        "（" +
+        f.lines +
+        " 行，" +
+        f.chars +
+        " 字符" +
+        (f.redactedComments ? "，已剥离注释 " + f.redactedComments + " 处" : "") +
+        "）",
+    ),
+  ];
+  if (d.excludedFiles?.length) {
+    summaryLines.push("", "【已按 \\includeonly 自动排除的章节】", ...d.excludedFiles.map((f) => "• " + f));
+  }
+  if (d.unreferencedFiles?.length) {
+    summaryLines.push(
+      "",
+      "【目录内其他未参与本次审阅的 TeX 文件】",
+      ...d.unreferencedFiles.map((f) => "• " + f),
+    );
+  }
+  if (d.missing?.length) {
+    summaryLines.push("", "【未找到的引用文件】", ...d.missing.map((f) => "• " + f));
+  }
+  await reviewDialog({
+    title: "审阅发送范围与脱敏载荷预览",
+    note: "默认已排除 \\includeonly 未启用的章节与私有 % 注释。勾选「保密模式」可禁止回执失败时自动改用分块重发。",
+    panes: [
+      ["文件、目录与过滤清单", summaryLines.join("\n")],
+      ["脱敏后文本节选预览", d.samplePreview || "(空)"],
+    ],
+    accept: "已核对范围",
+    cancel: "关闭",
+  });
+};
 
 document.querySelectorAll(".fr-preset").forEach((btn) => {
   btn.onclick = () => {
@@ -443,44 +729,163 @@ document.querySelectorAll(".fr-preset").forEach((btn) => {
   };
 });
 
+function detectClientFactWarnings(origStr, propStr) {
+  const a = String(origStr || "");
+  const b = String(propStr || "");
+  if (!a || !b || a === b) return [];
+  const reasons = [];
+  const numUnitRe = /[+-]?\d+(?:\.\d+)?(?:\s*(?:%|\\?%|ms|s|us|ns|mm|cm|m|km|Hz|kHz|MHz|GHz|fps|dB))?/g;
+  const numsA = a.match(numUnitRe) || [];
+  const numsB = b.match(numUnitRe) || [];
+  if (numsA.slice().sort().join("|") !== numsB.slice().sort().join("|")) {
+    reasons.push("数值、正负号或单位变化");
+  } else if (numsA.length >= 2 && numsA.join("|") !== numsB.join("|")) {
+    reasons.push("主体与实验数值的顺序或归属变化");
+  }
+  const citeRefRe = /\\(?:[a-zA-Z]*cite\w*|ref|cref|Cref|eqref|autoref|label)\*?\s*\{[^{}]*\}/g;
+  const macA = a.match(citeRefRe) || [];
+  const macB = b.match(citeRefRe) || [];
+  if (macA.slice().sort().join("|") !== macB.slice().sort().join("|")) {
+    reasons.push("引文或交叉引用标签变化");
+  } else if (macA.length >= 2 && macA.join("|") !== macB.join("|")) {
+    reasons.push("命题与引文顺序变化");
+  }
+  const negRe = /\b(?:not|no|never|without|cannot|neither|nor)\b|没有|未|不|并非/gi;
+  const negA = (a.match(negRe) || []).length;
+  const negB = (b.match(negRe) || []).length;
+  if (negA % 2 !== negB % 2 || negA > 0 !== negB > 0) {
+    reasons.push("否定词或结论极性变化");
+  }
+  return reasons;
+}
+
+function ensureItemFactWarnings(item, recompute = false) {
+  if (!recompute && Array.isArray(item.factWarnings)) return item.factWarnings;
+  item.factWarnings = detectClientFactWarnings(item.originalLatex, item.proposedLatex);
+  return item.factWarnings;
+}
+
+function isReviewFilterActive() {
+  return Boolean(
+    ($("frFilterRisk") && $("frFilterRisk").value !== "all") ||
+    ($("frFilterFile") && $("frFilterFile").value !== "all") ||
+    ($("frFilterReason") && $("frFilterReason").value !== "all") ||
+    ($("frFilterKeyword") && $("frFilterKeyword").value.trim().length > 0),
+  );
+}
+
+function matchesReviewQueueFilter(item) {
+  const riskVal = $("frFilterRisk") ? $("frFilterRisk").value : "all";
+  const fileVal = $("frFilterFile") ? $("frFilterFile").value : "all";
+  const reasonVal = $("frFilterReason") ? $("frFilterReason").value : "all";
+  const kw = $("frFilterKeyword") ? $("frFilterKeyword").value.trim().toLowerCase() : "";
+  const warnings = ensureItemFactWarnings(item, false);
+  if (riskVal === "risk" && (!warnings || warnings.length === 0)) return false;
+  if (riskVal === "safe" && warnings && warnings.length > 0) return false;
+  if (fileVal !== "all" && item.targetTexFile !== fileVal) return false;
+  if (reasonVal !== "all" && (item.category || "优化") !== reasonVal) return false;
+  if (kw) {
+    const hay = [item.issue, item.category, item.targetTexFile, item.originalLatex, item.proposedLatex]
+      .join(" ")
+      .toLowerCase();
+    if (!hay.includes(kw)) return false;
+  }
+  return true;
+}
+
+function syncReviewFilterOptions() {
+  const fileSel = $("frFilterFile");
+  const reasonSel = $("frFilterReason");
+  if (!fileSel || !reasonSel) return;
+  const prevFile = fileSel.value || "all";
+  const prevReason = reasonSel.value || "all";
+  const files = [...new Set(fullReviewState.items.map((x) => x.targetTexFile).filter(Boolean))];
+  const cats = [...new Set(fullReviewState.items.map((x) => x.category || "优化").filter(Boolean))];
+  fileSel.innerHTML =
+    '<option value="all">全部章节 (' +
+    files.length +
+    ")</option>" +
+    files.map((f) => '<option value="' + escapeHtml(f) + '">' + escapeHtml(f) + "</option>").join("");
+  fileSel.value = files.includes(prevFile) ? prevFile : "all";
+  reasonSel.innerHTML =
+    '<option value="all">全部理由 (' +
+    cats.length +
+    ")</option>" +
+    cats.map((c) => '<option value="' + escapeHtml(c) + '">' + escapeHtml(c) + "</option>").join("");
+  reasonSel.value = cats.includes(prevReason) ? prevReason : "all";
+}
+
 function updateFullReviewStats() {
   const activeItems = fullReviewState.items;
   const total = activeItems.length;
-  const agreedCount = activeItems.filter((x) => x.decision === "agree").length;
+  const visibleCount = activeItems.filter(matchesReviewQueueFilter).length;
+  const agreedItems = activeItems.filter((x) => x.decision === "agree");
+  const agreedCount = agreedItems.length;
   const annotatedCount = activeItems.filter(
     (x) => x.decision === "note" && (x.pendingFeedback || "").trim().length > 0,
   ).length;
+  const riskAgreedCount = agreedItems.filter((x) => ensureItemFactWarnings(x).length > 0).length;
   const historyCount = fullReviewState.appliedHistory.length;
   const globalFollowup = $("frFollowupInput") ? $("frFollowupInput").value.trim() : "";
 
   $("frToolbar").style.display = total > 0 || historyCount > 0 ? "flex" : "none";
+  if ($("frFilterBar")) $("frFilterBar").style.display = total > 0 ? "flex" : "none";
+  if ($("frSelectAllBtn")) {
+    $("frSelectAllBtn").textContent = isReviewFilterActive() ? "同意筛选 (" + visibleCount + ")" : "全部同意";
+  }
+
   $("frStatsText").textContent =
     "第 " +
     fullReviewState.round +
     " 轮 · 待审 " +
-    total +
+    (isReviewFilterActive() ? visibleCount + "/" + total : total) +
     " | 同意 " +
     agreedCount +
-    " · 批注 " +
+    " · 修改意见 " +
     annotatedCount +
     (historyCount > 0 ? " · 已落地 " + historyCount : "");
 
+  const targetBar = $("frWriteTargetBar");
+  if (targetBar) {
+    if (agreedCount > 0) {
+      const byFile = new Map();
+      for (const it of agreedItems) {
+        const f = it.targetTexFile || "main.tex";
+        byFile.set(f, (byFile.get(f) || 0) + 1);
+      }
+      const fileSummary = [...byFile.entries()].map(([f, n]) => f + " (" + n + " 处)").join("、");
+      targetBar.hidden = false;
+      targetBar.textContent =
+        "拟写入目标文件：" +
+        fileSummary +
+        (riskAgreedCount > 0 ? " · 含 " + riskAgreedCount + " 项事实敏感变更" : "");
+    } else {
+      targetBar.hidden = true;
+      targetBar.textContent = "";
+    }
+  }
+
+  const previewBtn = $("frPreviewWriteBtn");
   const submitBtn = $("frApplySelectedBtn");
-  if (agreedCount === 0 && annotatedCount === 0 && !globalFollowup) {
+  const iterBtn = $("frIterGlobalBtn");
+  if (iterBtn && !reviewIterateInFlight) {
+    iterBtn.disabled = total === 0 && !globalFollowup;
+  }
+  if (agreedCount === 0) {
+    if (previewBtn) previewBtn.disabled = true;
     submitBtn.disabled = true;
     submitBtn.textContent =
-      total > 0
-        ? "请先同意、批注或补充要求"
-        : fullReviewState.summary || historyCount
-          ? "本轮已完成，可补充要求继续审阅"
-          : "等待审阅建议";
+      annotatedCount > 0 || globalFollowup
+        ? "请点上方「再生成」获取新候选（不写磁盘）"
+        : total > 0
+          ? "勾选「✓ 同意」后可预演或整批写入"
+          : fullReviewState.summary || historyCount
+            ? "本轮已写入完成"
+            : "请先开始全文审阅";
   } else {
-    submitBtn.disabled = false;
-    const parts = [];
-    if (agreedCount > 0) parts.push("写入 " + agreedCount + " 项同意");
-    if (annotatedCount > 0) parts.push("迭代 " + annotatedCount + " 项批注");
-    if (globalFollowup) parts.push("按底部新要求迭代");
-    submitBtn.textContent = "提交本轮审批（" + parts.join(" · ") + "）";
+    if (previewBtn) previewBtn.disabled = reviewWriteInFlight;
+    submitBtn.disabled = reviewWriteInFlight;
+    submitBtn.textContent = "采纳并写入已同意的 " + agreedCount + " 项";
   }
 }
 
@@ -517,6 +922,7 @@ async function jumpToTexSnippet(relFile, snippet, line = 0) {
     const lineNum = normVal.slice(0, idx).split("\n").length;
     updateLineNumbers();
     requestAnimationFrame(() => {
+      ensureLineOffsetsExactUpTo(lineNum);
       ed.scrollTop = offsets[Math.max(0, lineNum - 4)] || 0;
       paintLineNumbers();
     });
@@ -531,14 +937,13 @@ function renderFullReviewList() {
   // If user has stashed PDF/Markdown annotations waiting to be generated, show an actionable card at the top!
   if (stagedAnnotations.length > 0) {
     const stashCard = document.createElement("div");
-    stashCard.style.cssText =
-      "padding:10px 12px;border-radius:10px;background:var(--accent-soft);border:1px solid rgba(91,140,255,0.4);display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;";
+    stashCard.className = "human-stash-banner";
     stashCard.innerHTML =
       '<div style="font-size:calc(var(--ui-font) - 1px);">' +
-      '<b style="color:var(--text);">待改批注篮中有 ' +
+      '<b style="color:var(--text);">🟨 待改列表中有 ' +
       stagedAnnotations.length +
-      " 处划词批注尚未生成方案</b>" +
-      '<div style="font-size:11.5px;color:var(--muted);margin-top:2px;">可在预览中继续划选添加，或现在统一生成修改建议进行审阅</div>' +
+      " 处真人黄色高亮修改意见尚未生成方案</b>" +
+      '<div style="font-size:11.5px;color:var(--muted);margin-top:2px;">可在预览中继续选句点「修改」添加，或现在统一生成修改建议进行审阅</div>' +
       "</div>" +
       '<button type="button" class="mini-btn primary" id="frInlineRunBatchBtn" style="flex-shrink:0;">统一生成 (' +
       stagedAnnotations.length +
@@ -548,15 +953,17 @@ function renderFullReviewList() {
   }
 
   if (fullReviewState.summary) {
-    const sumDiv = document.createElement("div");
-    sumDiv.className = "fr-summary";
-    sumDiv.innerHTML =
-      '<div style="font-weight:700;margin-bottom:3px;">第 ' +
+    const sumDetails = document.createElement("details");
+    sumDetails.className = "fr-summary";
+    if (fullReviewState.items.length < 6) sumDetails.open = true;
+    sumDetails.innerHTML =
+      '<summary class="fr-summary-head"><span>第 ' +
       fullReviewState.round +
       " 轮审阅总评" +
       (fullReviewState.reviewJournal ? " · " + escapeHtml(fullReviewState.reviewJournal.shortName) : "") +
       (fullReviewState.agent ? " · " + escapeHtml(fullReviewState.agent) : "") +
-      "</div>" +
+      '</span><span class="fr-summary-hint">展开/收起</span></summary>' +
+      '<div class="fr-summary-body">' +
       (fullReviewState.reviewJournal?.guideCount > 0
         ? '<div class="guide-source">已附写作指南（' +
           Number(fullReviewState.reviewJournal.guideCount) +
@@ -570,8 +977,9 @@ function renderFullReviewList() {
         ? '<details class="fr-coverage"><summary>审阅范围与行号</summary><div>' +
           escapeHtml(fullReviewState.coverageNote) +
           "</div></details>"
-        : "");
-    box.appendChild(sumDiv);
+        : "") +
+      "</div>";
+    box.appendChild(sumDetails);
   }
 
   if (!fullReviewState.items.length && !fullReviewState.appliedHistory.length) {
@@ -579,44 +987,165 @@ function renderFullReviewList() {
       box.innerHTML = '<div class="empty-hint">暂无审阅条目，点击上方「开始全文审阅」生成。</div>';
     }
     updateFullReviewStats();
+    renderQuickReviewNavigator();
     renderPdfAnnotationHighlights();
     return;
   }
 
   renderPdfAnnotationHighlights();
+  syncReviewFilterOptions();
+  syncReviewViewModeButtons();
+  renderQuickReviewNavigator();
 
   if (!fullReviewState.items.length && fullReviewState.appliedHistory.length > 0) {
+    const outcome = fullReviewState.lastWriteOutcome;
+    const isStale = Boolean(outcome?.previewStale || state.pipeline.previewStale);
+    const isNonDeliverable = Boolean(!isStale && outcome && outcome.deliverable === false);
     const doneBanner = document.createElement("div");
-    doneBanner.style.cssText =
-      "padding:13px;border-radius:10px;background:var(--ok-soft);border:1px solid var(--ok);color:var(--ok);font-weight:600;";
-    doneBanner.textContent =
-      "✓ 所有修改项均已处理完毕，累计已将 " +
-      fullReviewState.appliedHistory.length +
-      " 处修订写入原文并更新 PDF。";
+    if (isStale) {
+      doneBanner.style.cssText =
+        "padding:12px 13px;border-radius:10px;background:rgba(245,158,11,0.12);border:1px solid var(--warn);color:var(--warn);font-weight:600;display:flex;flex-direction:column;gap:8px;";
+      const gitLine =
+        outcome?.gitStatus === "failed"
+          ? '<div style="font-size:11.5px;color:var(--err);">Git 记录失败：' +
+            escapeHtml(outcome.gitError || "提交失败") +
+            "</div>"
+          : outcome?.gitStatus === "committed" && outcome.gitHash
+            ? '<div style="font-size:11.5px;color:var(--muted);">Git 已记录版本：' +
+              escapeHtml(outcome.gitHash.slice(0, 7)) +
+              "</div>"
+            : "";
+      doneBanner.innerHTML =
+        "<div>⚠ 已写入 " +
+        fullReviewState.appliedHistory.length +
+        " 处修订，编译失败，当前 PDF 预览为旧版。</div>" +
+        gitLine +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+        '<button type="button" class="mini-btn" data-fr-act="error">查看首个错误</button>' +
+        (state.pipeline.lastBatchBackupId
+          ? '<button type="button" class="mini-btn danger" data-fr-act="undo">撤销本批</button>'
+          : "") +
+        '<button type="button" class="mini-btn primary" data-fr-act="retry">重试编译</button>' +
+        "</div>";
+      doneBanner.querySelector('[data-fr-act="error"]').onclick = jumpToFirstCompileError;
+      doneBanner.querySelector('[data-fr-act="retry"]').onclick = () => compileCurrent(false);
+      const uBtn = doneBanner.querySelector('[data-fr-act="undo"]');
+      if (uBtn) uBtn.onclick = undoLastAppliedBatch;
+    } else if (isNonDeliverable) {
+      doneBanner.style.cssText =
+        "padding:12px 13px;border-radius:10px;background:rgba(245,158,11,0.12);border:1px solid var(--warn);color:var(--warn);font-weight:600;";
+      doneBanner.textContent =
+        "⚠ 已写入 " +
+        fullReviewState.appliedHistory.length +
+        " 处修订，已生成预览 PDF 但存在缺字（不可直接交付）。";
+    } else {
+      doneBanner.style.cssText =
+        "padding:13px;border-radius:10px;background:var(--ok-soft);border:1px solid var(--ok);color:var(--ok);font-weight:600;display:flex;flex-direction:column;gap:4px;";
+      const mainLine = document.createElement("div");
+      mainLine.textContent =
+        "✓ 所有修改项均已处理完毕：已写入 " +
+        fullReviewState.appliedHistory.length +
+        " 处修订 · 编译通过 · PDF 预览已更新。";
+      doneBanner.appendChild(mainLine);
+      if (outcome?.gitStatus === "failed") {
+        const gWarn = document.createElement("div");
+        gWarn.style.cssText = "font-size:11.5px;color:var(--warn);";
+        gWarn.textContent = "Git 记录失败：" + (outcome.gitError || "提交失败");
+        doneBanner.appendChild(gWarn);
+      } else if (outcome?.gitStatus === "committed" && outcome.gitHash) {
+        const gOk = document.createElement("div");
+        gOk.style.cssText = "font-size:11.5px;color:var(--muted);";
+        gOk.textContent = "Git 已记录版本：" + outcome.gitHash.slice(0, 7);
+        doneBanner.appendChild(gOk);
+      }
+    }
     box.appendChild(doneBanner);
   }
 
+  let visibleCardCount = 0;
   fullReviewState.items.forEach((item, idx) => {
+    ensureItemFactWarnings(item, false);
+    if (!matchesReviewQueueFilter(item)) return;
+    visibleCardCount++;
     const card = document.createElement("div");
+    card.dataset.reviewIdx = String(idx);
+    const itemKey = item.id || String(idx);
+    const isFoldedAgreed =
+      Boolean(layout.frFoldDecided) && item.decision === "agree" && !manuallyExpandedFoldSet.has(itemKey);
+    const hasHumanOriginOrNote = () =>
+      Boolean(
+        item.decision === "note" || (item.pendingFeedback || "").trim() || (item.lastAuthorNote || "").trim(),
+      );
     const updateCardClasses = () => {
       card.className =
         "fr-item" +
         (item.decision === "agree" ? " checked" : "") +
-        (item.decision === "note" ? " annotated" : "");
+        (item.decision === "note" ? " annotated" : "") +
+        (hasHumanOriginOrNote() ? " has-human-note" : "") +
+        (idx === focusedReviewIdx ? " focus-ring" : "") +
+        (isFoldedAgreed ? " is-folded" : "");
     };
     updateCardClasses();
 
+    const rCode = "R" + (idx + 1);
+    if (isFoldedAgreed) {
+      card.innerHTML =
+        '<div class="fr-folded-row">' +
+        '<div class="fr-folded-left">' +
+        '<button type="button" class="fr-r-badge agent" title="点击在 PDF 定位">' +
+        rCode +
+        "</button>" +
+        '<span class="fr-folded-check">✓ 已同意</span>' +
+        '<span class="fr-cat-pill">' +
+        escapeHtml(item.category || "优化") +
+        "</span>" +
+        '<span class="fr-folded-issue">' +
+        escapeHtml(item.issue || item.proposedLatex || "") +
+        "</span>" +
+        "</div>" +
+        '<div class="fr-folded-actions">' +
+        '<button type="button" class="mini-btn ghost fr-unfold-btn">展开</button>' +
+        '<button type="button" class="mini-btn ghost fr-undo-agree-btn">取消同意</button>' +
+        "</div></div>";
+      card.querySelector(".fr-r-badge").onclick = () => {
+        focusedReviewIdx = idx;
+        scrollToPdfReviewItem(idx);
+      };
+      card.querySelector(".fr-unfold-btn").onclick = () => {
+        manuallyExpandedFoldSet.add(itemKey);
+        renderFullReviewList();
+      };
+      card.querySelector(".fr-undo-agree-btn").onclick = () => {
+        item.decision = "skip";
+        manuallyExpandedFoldSet.delete(itemKey);
+        renderFullReviewList();
+        scheduleSnapshotSave();
+      };
+      box.appendChild(card);
+      return;
+    }
+
     card.innerHTML =
       '<div class="fr-item-top">' +
-      '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
-      '<span style="font-weight:700;color:var(--text);">#' +
-      (idx + 1) +
-      "</span>" +
+      '<div class="fr-item-meta">' +
+      '<button type="button" class="fr-r-badge ' +
+      (hasHumanOriginOrNote() ? "human" : "agent") +
+      '" title="点击在 PDF 中定位闪烁 ' +
+      rCode +
+      '">' +
+      rCode +
+      (hasHumanOriginOrNote() ? "·改" : "") +
+      "</button>" +
       '<span class="fr-cat-pill">' +
       escapeHtml(item.category || "优化") +
       "</span>" +
       (item.round > 1
-        ? '<span class="fr-cat-pill" style="color:var(--warn);">R' + item.round + "</span>"
+        ? '<span class="fr-cat-pill" style="color:var(--warn);">第' + item.round + "轮</span>"
+        : "") +
+      (Array.isArray(item.factWarnings) && item.factWarnings.length
+        ? '<span class="fr-cat-pill fr-risk-pill" title="' +
+          escapeHtml("写入前需核对：" + item.factWarnings.join("、")) +
+          '">⚠ 事实变更</span>'
         : "") +
       '<button type="button" class="fr-file-link" title="在编辑器定位该句源码">' +
       escapeHtml(item.targetTexFile) +
@@ -625,33 +1154,39 @@ function renderFullReviewList() {
       '<div class="fr-decision-seg">' +
       '<button type="button" data-dec="agree" class="' +
       (item.decision === "agree" ? "act-agree" : "") +
-      '">✓ 同意</button>' +
+      '" title="标记同意（再点一次可取消同意）">✓ 同意</button>' +
       '<button type="button" data-dec="note" class="' +
       (item.decision === "note" ? "act-note" : "") +
-      '">✎ 批注</button>' +
+      '">✎ 修改意见</button>' +
       '<button type="button" data-dec="skip" class="' +
       (item.decision === "skip" ? "act-skip" : "") +
       '">跳过</button>' +
       "</div>" +
       "</div>" +
       (item.lastAuthorNote
-        ? '<div style="font-size:calc(var(--ui-font) - 1.5px);color:var(--warn);">' +
-          (item.round > 1 ? "上一轮批注：" : "我的批注：") +
+        ? '<div class="human-note-quote">🟨 <b>' +
+          (item.round > 1 ? "上一轮我的修改意见：" : "我的修改意见：") +
+          "</b>" +
           escapeHtml(item.lastAuthorNote) +
           "</div>"
         : "") +
       (item.authorReply
         ? '<div class="fr-reply-banner"><b>Agent 调整：</b>' + escapeHtml(item.authorReply) + "</div>"
         : "") +
-      '<div class="fr-issue">' +
-      escapeHtml(item.issue || "") +
+      (item.issue
+        ? '<div class="fr-issue"><span class="fr-issue-tag">建议理由</span>' +
+          escapeHtml(item.issue) +
+          "</div>"
+        : "") +
+      '<div class="fr-diff-preview">' +
+      renderReviewDiffHtml(item.originalLatex, item.proposedLatex) +
       "</div>" +
-      '<div class="inline-diff-box fr-diff-preview" title="点击可展开手动微调源码">' +
-      renderWordDiffHtml(item.originalLatex, item.proposedLatex) +
-      "</div>" +
-      '<div style="display:flex;justify-content:flex-end;margin-top:-3px;">' +
+      '<div class="fr-card-actions">' +
+      '<button type="button" class="link-btn fr-locate-pdf" title="在 PDF 预览中定位高亮此句">PDF 定位</button>' +
+      '<div style="display:inline-flex;gap:8px;align-items:center;">' +
+      '<button type="button" class="link-btn fr-regen-item" title="仅重新生成此条候选方案（不改动磁盘文件）">↻ 再生成此条</button>' +
       '<button type="button" class="link-btn fr-toggle-edit">微调 LaTeX 源码</button>' +
-      "</div>" +
+      "</div></div>" +
       '<div class="fr-edit-box">' +
       '<textarea class="fr-prop-ta" spellcheck="false">' +
       escapeHtml(item.proposedLatex || "") +
@@ -660,7 +1195,7 @@ function renderFullReviewList() {
       '<div class="fr-feedback-drawer' +
       (item.decision === "note" ? " open" : "") +
       '">' +
-      '<textarea class="fr-fb-ta" placeholder="输入您的不同看法或修改方向（提交本轮审批时将集中进入下一轮迭代）...">' +
+      '<textarea class="fr-fb-ta human-note-ta" placeholder="输入你的真人修改意见（黄色高亮标识，点下方「再生成」进入下一轮迭代）...">' +
       escapeHtml(item.pendingFeedback || "") +
       "</textarea>" +
       "</div>";
@@ -672,26 +1207,59 @@ function renderFullReviewList() {
     const toggleEditBtn = card.querySelector(".fr-toggle-edit");
     const diffPreview = card.querySelector(".fr-diff-preview");
     const propTa = card.querySelector(".fr-prop-ta");
+    const rBadgeBtn = card.querySelector(".fr-r-badge");
+
+    const syncBadgeAppearance = () => {
+      const hm = hasHumanOriginOrNote();
+      rBadgeBtn.className = "fr-r-badge " + (hm ? "human" : "agent");
+      rBadgeBtn.textContent = rCode + (hm ? "·改" : "");
+    };
 
     const setDecision = (dec, focusNote = false) => {
+      focusedReviewIdx = idx;
       item.decision = dec;
+      if (dec === "agree" && layout.frFoldDecided) {
+        manuallyExpandedFoldSet.delete(itemKey);
+        renderFullReviewList();
+        scheduleSnapshotSave();
+        return;
+      }
       segBtns.forEach((b) => {
         const d = b.dataset.dec;
         b.className = d === dec ? (d === "agree" ? "act-agree" : d === "note" ? "act-note" : "act-skip") : "";
       });
       fbDrawer.classList.toggle("open", dec === "note");
       updateCardClasses();
+      syncBadgeAppearance();
       updateFullReviewStats();
+      renderQuickReviewNavigator();
+      renderPdfAnnotationHighlights();
       scheduleSnapshotSave();
       if (dec === "note" && focusNote) fbTa.focus();
     };
 
     segBtns.forEach((b) => {
-      b.onclick = () => setDecision(b.dataset.dec, true);
+      b.onclick = () => {
+        const clicked = b.dataset.dec;
+        if (clicked === "agree" && item.decision === "agree") {
+          setDecision("skip", false);
+        } else {
+          setDecision(clicked, true);
+        }
+      };
     });
 
-    card.querySelector(".fr-file-link").onclick = () =>
+    const onLocatePdf = () => {
+      focusedReviewIdx = idx;
+      renderQuickReviewNavigator();
+      scrollToPdfReviewItem(idx);
+    };
+    rBadgeBtn.onclick = onLocatePdf;
+    card.querySelector(".fr-locate-pdf").onclick = onLocatePdf;
+    card.querySelector(".fr-file-link").onclick = () => {
+      focusedReviewIdx = idx;
       jumpToTexSnippet(item.targetTexFile, item.originalLatex);
+    };
 
     const toggleCodeEdit = () => {
       const open = !editBox.classList.contains("open");
@@ -700,12 +1268,16 @@ function renderFullReviewList() {
       if (open) propTa.focus();
     };
     toggleEditBtn.onclick = toggleCodeEdit;
-    diffPreview.onclick = toggleCodeEdit;
+
+    const regenBtn = card.querySelector(".fr-regen-item");
+    regenBtn.onclick = () => void regenerateSingleReviewCard(idx, regenBtn);
 
     propTa.addEventListener("input", () => {
       item.proposedLatex = propTa.value;
-      diffPreview.innerHTML = renderWordDiffHtml(item.originalLatex, item.proposedLatex);
+      ensureItemFactWarnings(item, true);
+      diffPreview.innerHTML = renderReviewDiffHtml(item.originalLatex, item.proposedLatex);
       if (item.decision !== "agree") setDecision("agree", false);
+      updateFullReviewStats();
       scheduleSnapshotSave();
     });
 
@@ -713,6 +1285,10 @@ function renderFullReviewList() {
       item.pendingFeedback = fbTa.value;
       if (item.pendingFeedback.trim() && item.decision !== "note") {
         setDecision("note", false);
+      } else {
+        updateCardClasses();
+        syncBadgeAppearance();
+        renderPdfAnnotationHighlights();
       }
       updateFullReviewStats();
       scheduleSnapshotSave();
@@ -720,6 +1296,13 @@ function renderFullReviewList() {
 
     box.appendChild(card);
   });
+
+  if (fullReviewState.items.length > 0 && visibleCardCount === 0) {
+    const emptyFilter = document.createElement("div");
+    emptyFilter.className = "empty-hint";
+    emptyFilter.textContent = "当前筛选条件下没有匹配的审阅条目。";
+    box.appendChild(emptyFilter);
+  }
 
   if (fullReviewState.appliedHistory.length > 0) {
     const details = document.createElement("details");
@@ -753,17 +1336,23 @@ function renderFullReviewList() {
 }
 
 $("frSelectAllBtn").onclick = () => {
-  fullReviewState.items.forEach((it) => {
+  fullReviewState.items.filter(matchesReviewQueueFilter).forEach((it) => {
     it.decision = "agree";
   });
   renderFullReviewList();
 };
 $("frSelectNoneBtn").onclick = () => {
-  fullReviewState.items.forEach((it) => {
+  fullReviewState.items.filter(matchesReviewQueueFilter).forEach((it) => {
     it.decision = "skip";
   });
   renderFullReviewList();
 };
+for (const fid of ["frFilterRisk", "frFilterFile", "frFilterReason"]) {
+  if ($(fid)) $(fid).onchange = () => renderFullReviewList();
+}
+if ($("frFilterKeyword")) {
+  $("frFilterKeyword").addEventListener("input", () => renderFullReviewList());
+}
 
 function resolveReviewEntryTex() {
   return pickDefaultEntryTex();
@@ -852,6 +1441,9 @@ function consumeCompletedReviewTask(taskObj) {
       issue: it.issue || "",
       originalLatex: it.originalLatex || "",
       proposedLatex: it.proposedLatex || "",
+      factWarnings: Array.isArray(it.factWarnings)
+        ? it.factWarnings
+        : detectClientFactWarnings(it.originalLatex, it.proposedLatex),
       decision: "skip",
       round: 1,
       lastAuthorNote: "",
@@ -889,14 +1481,17 @@ function consumeCompletedReviewTask(taskObj) {
 
     const nextItems = (data.items || []).map((it, idx) => {
       const prevSrc = (ctx.itemsForNextRound || [])[idx];
+      const orig = it.originalLatex || (prevSrc && prevSrc.originalLatex) || "";
+      const prop = it.proposedLatex || "";
       return {
         id: it.id || (prevSrc && prevSrc.id) || "r" + nextRound + "-" + (idx + 1),
-        version: it.version,
+        version: it.version || (prevSrc && prevSrc.version),
         targetTexFile: it.targetTexFile || (prevSrc && prevSrc.targetTexFile) || entryTex,
         category: it.category || (prevSrc && prevSrc.category) || "迭代",
         issue: it.issue || "",
-        originalLatex: it.originalLatex || (prevSrc && prevSrc.originalLatex) || "",
-        proposedLatex: it.proposedLatex || "",
+        originalLatex: orig,
+        proposedLatex: prop,
+        factWarnings: Array.isArray(it.factWarnings) ? it.factWarnings : detectClientFactWarnings(orig, prop),
         decision: "skip",
         round: nextRound,
         lastAuthorNote:
@@ -906,9 +1501,31 @@ function consumeCompletedReviewTask(taskObj) {
       };
     });
 
-    fullReviewState.items = [...(ctx.failedAgreedRemaining || []), ...nextItems];
+    const nextById = new Map(nextItems.map((x) => [x.id, x]));
+    if (Array.isArray(ctx.preservedOrderItems) && ctx.preservedOrderItems.length) {
+      const merged = [];
+      const usedIds = new Set();
+      for (const oldItem of ctx.preservedOrderItems) {
+        if (nextById.has(oldItem.id)) {
+          merged.push(nextById.get(oldItem.id));
+          usedIds.add(oldItem.id);
+        } else {
+          merged.push(oldItem);
+        }
+      }
+      for (const ni of nextItems) {
+        if (!usedIds.has(ni.id)) merged.push(ni);
+      }
+      fullReviewState.items = merged;
+    } else {
+      fullReviewState.items = [...(ctx.failedAgreedRemaining || []), ...nextItems];
+    }
     fullReviewState.pendingBatchCtx = null;
-    showToast("第 " + nextRound + " 轮迭代完成，得到 " + nextItems.length + " 项建议", "ok", 3500);
+    showToast(
+      "第 " + nextRound + " 轮再生成完成（未改动磁盘），更新 " + nextItems.length + " 项候选",
+      "ok",
+      3500,
+    );
   } else if (taskObj.kind === "batch-annotate-suggest") {
     const srcAnns =
       (fullReviewState.pendingBatchCtx && fullReviewState.pendingBatchCtx.sourceAnnotations) ||
@@ -928,15 +1545,18 @@ function consumeCompletedReviewTask(taskObj) {
 
     fullReviewState.items = (data.items || []).map((it, idx) => {
       const matchedAnn = annMap.get(it.id) || (srcAnns && srcAnns[idx]) || null;
+      const orig = it.originalLatex || (matchedAnn && matchedAnn.selectedText) || "";
+      const prop = it.proposedLatex || "";
       return {
         id: it.id || "ann-item-" + (idx + 1),
         version: it.version,
         targetTexFile: it.targetTexFile || (matchedAnn && matchedAnn.activeTex) || entryTex,
         category: it.category || "批注改写",
         issue: it.issue || "",
-        originalLatex: it.originalLatex || (matchedAnn && matchedAnn.selectedText) || "",
+        originalLatex: orig,
         pdfSelection: matchedAnn?.page ? matchedAnn : undefined,
-        proposedLatex: it.proposedLatex || "",
+        proposedLatex: prop,
+        factWarnings: Array.isArray(it.factWarnings) ? it.factWarnings : detectClientFactWarnings(orig, prop),
         decision: "agree", // Pre-select "✓ 同意" for user's own requested annotations so user can visually review, untick/re-annotate any item, and click Batch Apply!
         round: 1,
         lastAuthorNote: matchedAnn ? matchedAnn.authorNote : "",
@@ -974,6 +1594,11 @@ function consumeCompletedReviewTask(taskObj) {
   $("frStartBtn").textContent = "开始全文审阅";
   setAiStateBadge("done");
   setStatus("审阅就绪", "ok");
+  focusedReviewIdx = 0;
+  manuallyExpandedFoldSet.clear();
+  if (fullReviewState.items.length >= 5) {
+    setReviewComposerCollapsed(true, true);
+  }
   renderFullReviewList();
   $("frList").scrollTop = 0;
   scheduleSnapshotSave();
@@ -1031,14 +1656,19 @@ function watchBackgroundReviewTask(taskId, kind) {
         clearInterval(reviewTaskPollTimer);
         reviewTaskPollTimer = null;
         fullReviewState.activeTaskId = "";
+        fullReviewState.pendingBatchCtx = null;
         $("frStartBtn").disabled = false;
         $("frStartBtn").textContent = "开始全文审阅";
         setAiStateBadge("done");
         if (t.status === "failed") {
-          $("frList").innerHTML =
-            '<div class="empty-hint" style="color:var(--err);">任务失败：' +
-            escapeHtml(t.error || "未知错误") +
-            "</div>";
+          if (fullReviewState.items.length > 0) {
+            renderFullReviewList();
+          } else {
+            $("frList").innerHTML =
+              '<div class="empty-hint" style="color:var(--err);">任务失败：' +
+              escapeHtml(t.error || "未知错误") +
+              "</div>";
+          }
           showToast("审阅失败：" + (t.error || ""), "err");
         } else {
           renderFullReviewList();
@@ -1077,6 +1707,7 @@ $("frStartBtn").onclick = async () => {
         requirement: reqText,
         journalId: reviewJournalId(),
         forceFullContext: takeFullContextOverride(),
+        confidentialMode: Boolean($("frConfidentialCheck")?.checked),
         reviewMode: $("frReviewMode").value,
         scopeMode: $("frScopeSelect").value,
         entryTex,
@@ -1211,180 +1842,331 @@ async function askReviewFollowupQuestion() {
   }
 }
 
-$("frFollowupInput").addEventListener("input", updateFullReviewStats);
-$("frAskFollowupBtn").onclick = askReviewFollowupQuestion;
-$("frIterGlobalBtn").onclick = () => {
-  const hasNotes = fullReviewState.items.some(
-    (x) => x.decision === "note" && (x.pendingFeedback || "").trim(),
-  );
-  if (!$("frFollowupInput").value.trim() && !hasNotes) {
-    $("frFollowupInput").focus();
-    showToast("请先输入全局迭代指令，或在卡片中填写批注", "warn");
-    return;
-  }
-  $("frApplySelectedBtn").click();
-};
-$("frFollowupInput").addEventListener("keydown", (ev) => {
-  if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
-    ev.preventDefault();
-    $("frIterGlobalBtn").click();
-  } else if (ev.key === "Enter" && !ev.shiftKey) {
-    ev.preventDefault();
-    askReviewFollowupQuestion();
-  }
-});
+let reviewWriteInFlight = false;
+let reviewIterateInFlight = false;
 
-$("frApplySelectedBtn").onclick = async () => {
-  if (!(await guardDraft())) return;
+async function regenerateSingleReviewCard(idx, btnEl) {
+  const item = fullReviewState.items[idx];
+  if (!item || reviewIterateInFlight || reviewWriteInFlight) return;
+  if (!hasCurrentReviewContext()) return;
+  const feedback =
+    (item.pendingFeedback || "").trim() ||
+    ($("frFollowupInput") ? $("frFollowupInput").value.trim() : "") ||
+    "请换一种更准确凝练的学术改写候选方案，严格保留全部科研事实、数值、单位和引文";
+  reviewIterateInFlight = true;
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = "生成中...";
+  }
+  setAiStateBadge("working");
+  try {
+    const chosenAgent = aiState.selectedAgent !== "all" ? aiState.selectedAgent : undefined;
+    const sessToUse = $("frInheritSessCheck").checked
+      ? aiState.activeSessionId || undefined
+      : fullReviewState.sessionId || "auto";
+    const res = await fetch("/api/ai/review-item-iterate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: item.id,
+        version: item.version,
+        targetTexFile: item.targetTexFile,
+        category: item.category,
+        originalLatex: item.originalLatex,
+        currentProposedLatex: item.proposedLatex,
+        currentIssue: item.issue,
+        authorFeedback: feedback,
+        reviewRequirement: fullReviewState.requirement,
+        journalId: reviewJournalId(),
+        sessionId: sessToUse,
+        agent: chosenAgent,
+        modelSpec: getEffectiveRoleSpec("full_review"),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || "单条再生成失败");
+    if (data.sessionId) fullReviewState.sessionId = data.sessionId;
+    item.proposedLatex = data.proposedLatex || item.proposedLatex;
+    if (data.issue) item.issue = data.issue;
+    if (data.version) item.version = data.version;
+    item.authorReply = data.authorReply || "";
+    item.lastAuthorNote = (item.pendingFeedback || "").trim() || item.lastAuthorNote;
+    item.pendingFeedback = "";
+    item.round = (item.round || 1) + 1;
+    item.decision = "skip";
+    item.factWarnings = Array.isArray(data.factWarnings)
+      ? data.factWarnings
+      : detectClientFactWarnings(item.originalLatex, item.proposedLatex);
+    renderFullReviewList();
+    scheduleSnapshotSave();
+    showToast("已重新生成 R" + (idx + 1) + " 候选方案（未改动磁盘）", "ok", 2400);
+  } catch (err) {
+    showToast("再生成失败：" + String(err), "err", 4200);
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = "↻ 再生成此条";
+    }
+  } finally {
+    reviewIterateInFlight = false;
+    setAiStateBadge("done");
+    updateFullReviewStats();
+  }
+}
+
+async function iterateReviewItemsOnly() {
+  if (reviewIterateInFlight || reviewWriteInFlight || fullReviewState.activeTaskId) return;
+  if (!hasCurrentReviewContext()) return;
   const review = fullReviewState;
-  const agreedItems = fullReviewState.items.filter((it) => it.decision === "agree");
   const annotatedItems = fullReviewState.items.filter(
     (it) => it.decision === "note" && (it.pendingFeedback || "").trim().length > 0,
   );
   const globalFollowup = $("frFollowupInput").value.trim();
-  if (!agreedItems.length && !annotatedItems.length && !globalFollowup) return;
-  if ((annotatedItems.length || globalFollowup) && !hasCurrentReviewContext()) return;
+  if (!annotatedItems.length && !globalFollowup) {
+    $("frFollowupInput").focus();
+    showToast("请先在卡片中填写修改意见，或在底部输入补充要求后再生成", "warn");
+    return;
+  }
+  const itemsForNextRound =
+    globalFollowup && annotatedItems.length === 0
+      ? fullReviewState.items.filter((it) => it.decision !== "agree")
+      : annotatedItems;
+  if (!itemsForNextRound.length) {
+    showToast("当前所有条目均已标记为同意；如需再生成，请先将目标条目标为「修改意见」或「跳过」", "warn");
+    return;
+  }
+
+  reviewIterateInFlight = true;
+  $("frIterGlobalBtn").disabled = true;
+  setAiStateBadge("working");
   const journalId = reviewJournalId();
 
+  try {
+    const nextRound = fullReviewState.round + 1;
+    const chosenAgent = aiState.selectedAgent !== "all" ? aiState.selectedAgent : undefined;
+    const sessToUse = $("frInheritSessCheck").checked
+      ? aiState.activeSessionId || undefined
+      : fullReviewState.sessionId || "auto";
+
+    const iterPayload = itemsForNextRound.map((it) => ({
+      id: it.id,
+      version: it.version,
+      targetTexFile: it.targetTexFile,
+      category: it.category,
+      originalLatex: it.originalLatex,
+      currentProposedLatex: it.proposedLatex,
+      currentIssue: it.issue,
+      authorFeedback: (it.pendingFeedback || "").trim() || globalFollowup,
+    }));
+
+    fullReviewState.pendingBatchCtx = {
+      nextRound,
+      itemsForNextRound,
+      preservedOrderItems: fullReviewState.items.map((x) => ({ ...x })),
+      failedAgreedRemaining: [],
+      globalFollowup,
+      newlyAppliedCount: 0,
+    };
+
+    const iRes = await fetch("/api/ai/review-batch-iterate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        items: iterPayload,
+        journalId,
+        forceFullContext: takeFullContextOverride(),
+        modelSpec: getEffectiveRoleSpec("full_review"),
+        round: nextRound,
+        reviewRequirement: fullReviewState.requirement,
+        globalFollowupPrompt: globalFollowup || undefined,
+        scopeMode: $("frScopeSelect").value,
+        entryTex: resolveReviewEntryTex(),
+        sessionId: sessToUse,
+        agent: chosenAgent,
+        async: true,
+      }),
+    });
+    const iData = await iRes.json();
+    if (review !== fullReviewState) return;
+    if (!iRes.ok || iData.error) throw new Error(iData.error || "批量再生成失败");
+
+    $("frFollowupInput").value = "";
+    refreshSchedulerOverview(false);
+    watchBackgroundReviewTask(iData.taskId, "review-batch-iterate");
+    scheduleSnapshotSave();
+  } catch (err) {
+    if (review === fullReviewState) {
+      fullReviewState.pendingBatchCtx = null;
+      showToast("再生成请求失败（未改动磁盘）：" + String(err), "err", 4500);
+      setAiStateBadge("done");
+    }
+  } finally {
+    reviewIterateInFlight = false;
+    if (review === fullReviewState) updateFullReviewStats();
+  }
+}
+
+async function previewAndApplyAgreedReviewItems(requirePreviewDialog = false) {
+  if (reviewWriteInFlight || reviewIterateInFlight || fullReviewState.activeTaskId) return;
+  const agreedItems = fullReviewState.items.filter((it) => it.decision === "agree");
+  if (!agreedItems.length) return;
+
+  reviewWriteInFlight = true;
   const btn = $("frApplySelectedBtn");
+  const prevBtn = $("frPreviewWriteBtn");
   btn.disabled = true;
-  setAiStateBadge("working");
+  if (prevBtn) prevBtn.disabled = true;
 
   try {
-    let newlyAppliedCount = 0;
-    let touchedFiles = [];
-    const failedWriteIds = new Set();
+    if (!(await guardDraft())) return;
+    const review = fullReviewState;
 
-    if (agreedItems.length > 0) {
-      btn.textContent = "正在写入 " + agreedItems.length + " 项已同意修改...";
-      const writePayload = agreedItems.map((it) => ({
-        id: it.id,
-        version: it.version,
-        targetTexFile: it.targetTexFile,
-        originalLatex: it.originalLatex,
-        replacementLatex: it.proposedLatex,
-      }));
-
-      const wData = await writeSuggestions("/api/file/batch-replace", {
-        items: writePayload,
-        round: fullReviewState.round,
-        highlightChange: Boolean($("frHighlightCheck")?.checked),
-        autoGitCommit: gitState.autoCommitAi,
-      });
-      if (!wData || review !== fullReviewState) return;
-      for (const item of fullReviewState.items) {
-        const base = writePayload.find((other) => other.targetTexFile === item.targetTexFile);
-        if (base?.version && item.version === base.version && wData.versions?.[item.targetTexFile])
-          item.version = wData.versions[item.targetTexFile];
-      }
-      const appliedSet = new Set(wData.appliedIds || []);
-      newlyAppliedCount = appliedSet.size;
-      touchedFiles = wData.touchedFiles || [];
-      for (const f of wData.failed || []) failedWriteIds.add(f.id);
-
+    if (requirePreviewDialog) {
+      const byFile = new Map();
       for (const it of agreedItems) {
-        if (appliedSet.has(it.id)) fullReviewState.appliedHistory.push({ ...it });
+        const f = it.targetTexFile || "main.tex";
+        if (!byFile.has(f)) byFile.set(f, []);
+        byFile.get(f).push(it);
       }
-
-      await loadInfo(false);
-      if (review !== fullReviewState) return;
-      if (touchedFiles.length) await openFile(touchedFiles[0], "paper");
-      if (review !== fullReviewState) return;
-
-      const compileTex = pickDefaultEntryTex();
-      if (compileTex) {
-        btn.textContent = "同意项已写入，正在自动重编 PDF...";
-        const cRes = await fetch("/api/compile", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ texFile: compileTex, engine: $("engineSelect").value }),
+      const origPane = [];
+      const propPane = [];
+      for (const [f, list] of byFile.entries()) {
+        origPane.push("=== 目标文件: " + f + " (" + list.length + " 处) ===");
+        propPane.push("=== 目标文件: " + f + " (" + list.length + " 处) ===");
+        list.forEach((it, k) => {
+          const warn = ensureItemFactWarnings(it);
+          const tag = warn.length ? " [⚠ " + warn.join("；") + "]" : "";
+          origPane.push("[" + (k + 1) + "] " + (it.category || "修改") + tag + "\n" + it.originalLatex);
+          propPane.push("[" + (k + 1) + "] " + (it.category || "修改") + tag + "\n" + it.proposedLatex);
         });
-        const cData = await cRes.json();
-        if (review !== fullReviewState) return;
-        await loadInfo(false);
-        if (review !== fullReviewState) return;
-        if (cData.success) {
-          const outPdf = compileTex.replace(/\.tex$/i, ".pdf");
-          if (state.pdfFiles.includes(outPdf)) openPdf(outPdf, true);
-        } else showToast("修改已保存，编译失败，当前预览仍是旧版。", "warn", 5500);
       }
-
-      if ((wData.failed || []).length > 0) {
-        showToast("有 " + wData.failed.length + " 项未匹配到原句，已保留在列表中", "warn", 4500);
-      }
+      const confirmed = await reviewDialog({
+        title: "整批写入前预演：目标文件与差异核对",
+        note:
+          "即将向 " +
+          byFile.size +
+          " 个文件（" +
+          [...byFile.keys()].join("、") +
+          "）写入 " +
+          agreedItems.length +
+          " 项已同意修改。点击取消或按 Esc 不会修改磁盘。",
+        panes: [
+          ["原文（按目标文件）", origPane.join("\n\n")],
+          ["拟写入（按目标文件）", propPane.join("\n\n")],
+        ],
+        accept: "确认整批写入",
+        cancel: "取消",
+      });
+      if (!confirmed || review !== fullReviewState) return;
     }
 
-    if (annotatedItems.length > 0 || globalFollowup.length > 0) {
-      const nextRound = fullReviewState.round + 1;
-      btn.textContent = "正在调度第 " + nextRound + " 轮增量迭代...";
+    setAiStateBadge("working");
+    btn.textContent = "正在写入 " + agreedItems.length + " 项已同意修改...";
+    const writePayload = agreedItems.map((it) => ({
+      id: it.id,
+      version: it.version,
+      targetTexFile: it.targetTexFile,
+      originalLatex: it.originalLatex,
+      replacementLatex: it.proposedLatex,
+    }));
 
-      const chosenAgent = aiState.selectedAgent !== "all" ? aiState.selectedAgent : undefined;
-      const sessToUse = $("frInheritSessCheck").checked
-        ? aiState.activeSessionId || undefined
-        : fullReviewState.sessionId || "auto";
+    const wData = await writeSuggestions("/api/file/batch-replace", {
+      items: writePayload,
+      round: fullReviewState.round,
+      highlightChange: Boolean($("frHighlightCheck")?.checked),
+      autoGitCommit: gitState.autoCommitAi,
+    });
+    if (!wData || review !== fullReviewState) return;
 
-      const itemsForNextRound =
-        globalFollowup && annotatedItems.length === 0
-          ? fullReviewState.items.filter((it) => it.decision !== "agree")
-          : annotatedItems;
+    for (const item of fullReviewState.items) {
+      const base = writePayload.find((other) => other.targetTexFile === item.targetTexFile);
+      if (base?.version && item.version === base.version && wData.versions?.[item.targetTexFile])
+        item.version = wData.versions[item.targetTexFile];
+    }
+    const appliedSet = new Set(wData.appliedIds || []);
+    const newlyAppliedCount = appliedSet.size;
+    const touchedFiles = wData.touchedFiles || [];
 
-      const iterPayload = itemsForNextRound.map((it) => ({
-        id: it.id,
-        version: it.version,
-        targetTexFile: it.targetTexFile,
-        category: it.category,
-        originalLatex: it.originalLatex,
-        currentProposedLatex: it.proposedLatex,
-        currentIssue: it.issue,
-        authorFeedback: (it.pendingFeedback || "").trim() || globalFollowup,
-      }));
+    const batchApplied = [];
+    for (const it of agreedItems) {
+      if (appliedSet.has(it.id)) {
+        fullReviewState.appliedHistory.push({ ...it });
+        batchApplied.push({ ...it });
+      }
+    }
+    fullReviewState.lastBatchAppliedItems = batchApplied;
 
-      const failedAgreedRemaining = agreedItems.filter((x) => failedWriteIds.has(x.id));
-      fullReviewState.pendingBatchCtx = {
-        nextRound,
-        itemsForNextRound,
-        failedAgreedRemaining,
-        globalFollowup,
-        newlyAppliedCount,
-      };
+    await loadInfo(false);
+    if (review !== fullReviewState) return;
+    if (touchedFiles.length) await openFile(touchedFiles[0], "paper");
+    if (review !== fullReviewState) return;
 
-      const iRes = await fetch("/api/ai/review-batch-iterate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          items: iterPayload,
-          journalId,
-          forceFullContext: takeFullContextOverride(),
-          modelSpec: getEffectiveRoleSpec("full_review"),
-          round: nextRound,
-          reviewRequirement: fullReviewState.requirement,
-          globalFollowupPrompt: globalFollowup || undefined,
-          scopeMode: $("frScopeSelect").value,
-          entryTex: resolveReviewEntryTex(),
-          sessionId: sessToUse,
-          agent: chosenAgent,
-          async: true,
-        }),
+    const compileTex = pickDefaultEntryTex();
+    let cData = { success: false, notRun: true };
+    if (compileTex) {
+      btn.textContent = "同意项已写入，正在自动重编 PDF...";
+      cData = await executeCompileAndSyncUi(compileTex, {
+        silentToast: true,
+        writeSummary: { count: newlyAppliedCount, files: touchedFiles },
       });
-      const iData = await iRes.json();
       if (review !== fullReviewState) return;
-      if (!iRes.ok || iData.error) throw new Error(iData.error || "批量迭代失败");
-
-      $("frFollowupInput").value = "";
-      refreshSchedulerOverview(false);
-      watchBackgroundReviewTask(iData.taskId, "review-batch-iterate");
-      scheduleSnapshotSave();
     } else {
-      fullReviewState.items = agreedItems.filter((x) => failedWriteIds.has(x.id));
-      renderFullReviewList();
-      scheduleSnapshotSave();
-      refreshSchedulerOverview(false);
-      showToast("已将 " + newlyAppliedCount + " 项修改写入原文并更新 PDF", "ok");
+      state.pipeline.compile = "not_run";
+      state.pipeline.previewStale = true;
+      state.pipeline.staleReason = "⚠ 已写入修改，但未指定可编译主稿，当前预览为旧版";
+      syncStalePdfBanner();
+    }
+
+    fullReviewState.lastWriteOutcome = {
+      count: newlyAppliedCount,
+      compileOk: Boolean(cData?.success),
+      deliverable: cData?.deliverable !== false,
+      previewStale: !cData?.success,
+      gitStatus: wData.gitStatus || "skipped",
+      gitHash: wData.gitCommittedHash || "",
+      gitError: wData.gitError || "",
+      backupId: wData.backupId || "",
+    };
+
+    if ((wData.failed || []).length > 0) {
+      showToast("有 " + wData.failed.length + " 项未匹配到原句，已保留在列表中", "warn", 4500);
+    }
+
+    fullReviewState.items = fullReviewState.items.filter((x) => !appliedSet.has(x.id));
+    renderFullReviewList();
+    scheduleSnapshotSave();
+    refreshSchedulerOverview(false);
+    const out = fullReviewState.lastWriteOutcome;
+    if (!out || !out.compileOk) {
+      showToast("已写入 " + newlyAppliedCount + " 项修改，编译失败，预览为旧版", "err", 5500);
+    } else if (out.deliverable === false) {
+      showToast(
+        "已写入 " + newlyAppliedCount + " 项修改，已生成预览 PDF 但存在缺字（不可直接交付）",
+        "warn",
+        5500,
+      );
+    } else {
+      showToast("已写入 " + newlyAppliedCount + " 项修改，编译通过，PDF 预览已更新", "ok", 3800);
     }
   } catch (err) {
-    if (review !== fullReviewState) return;
     showToast("提交出错：" + String(err), "err", 4500);
-    updateFullReviewStats();
+  } finally {
+    reviewWriteInFlight = false;
     setAiStateBadge("done");
+    updateFullReviewStats();
   }
-};
+}
+
+$("frFollowupInput").addEventListener("input", updateFullReviewStats);
+$("frAskFollowupBtn").onclick = askReviewFollowupQuestion;
+$("frIterGlobalBtn").onclick = () => void iterateReviewItemsOnly();
+$("frFollowupInput").addEventListener("keydown", (ev) => {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+    ev.preventDefault();
+    void iterateReviewItemsOnly();
+  } else if (ev.key === "Enter" && !ev.shiftKey) {
+    ev.preventDefault();
+    void askReviewFollowupQuestion();
+  }
+});
+$("frPreviewWriteBtn").onclick = () => void previewAndApplyAgreedReviewItems(true);
+$("frApplySelectedBtn").onclick = () => void previewAndApplyAgreedReviewItems(false);

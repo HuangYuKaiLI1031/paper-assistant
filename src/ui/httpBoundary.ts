@@ -13,6 +13,8 @@ import {
   domainCount,
   domainVenues,
   publicationYears,
+  submissionStage,
+  submissionArticleType,
   modelSpec,
 } from "./contracts.js";
 import { MAX_FILE, readMultipart, uploadRoutes } from "./uploads.js";
@@ -73,6 +75,7 @@ const agent = base.extend({ sessionId: optionalText, agent: optionalText, async:
 const reviewAgent = agent.extend({ journalId: z.string().max(512).optional() });
 const review = reviewAgent.extend({
   forceFullContext: flag,
+  confidentialMode: flag,
   scopeMode: z.enum(["all", "main"]).optional(),
   entryTex: optionalText,
   reviewRequirement: optionalText,
@@ -125,6 +128,7 @@ const routes: Record<string, z.ZodType> = {
       excerpt: z.string().min(1).max(12288),
       start: z.number().int().nonnegative(),
       end: z.number().int().nonnegative(),
+      columnMode: z.enum(["auto", "single", "two_column"]).optional(),
     })
     .refine((v) => v.start <= v.end && v.end <= v.excerpt.length && v.end - v.start <= 4096),
   "/api/ai/translate": agent.extend({ text: requiredText, context: optionalText, version: optionalText }),
@@ -197,6 +201,7 @@ const routes: Record<string, z.ZodType> = {
     overwriteVersion: fileHash.optional(),
     previewSize: z.tuple([z.number().int().positive(), z.number().int().positive()]).optional(),
     mode: z.enum(["illustrator", "chat"]).optional(),
+    selectedBindingId: z.string().max(120).optional(),
     globalNote: optionalText,
     annotations: z.array(region).max(200).optional(),
     autoRecompile: flag,
@@ -217,6 +222,8 @@ const routes: Record<string, z.ZodType> = {
       paletteId: optionalText,
       minPt: fontSize,
       maxPt: fontSize,
+      lockedColors: z.array(z.string().max(40)).max(32).optional(),
+      lockedSeriesNames: z.array(z.string().max(120)).max(32).optional(),
     })
     .refine((o) => (o.minPt ?? 7) <= (o.maxPt ?? 10.5)),
   "/api/illustrator/ai-edit": agent.extend({
@@ -247,6 +254,7 @@ const routes: Record<string, z.ZodType> = {
   }),
   "/api/file/replace": edit.extend({ path: tex }),
   "/api/file/batch-replace": edit.extend({ items: z.array(z.unknown()).min(1).max(500) }),
+  "/api/file/undo-batch": base.extend({ backupId: z.string().regex(/^\d+-[0-9a-f-]+$/i) }),
   "/api/tasks/cancel": base.extend({ taskId: id }),
   "/api/sessions/bind": base.extend({ sessionId: id, bind: flag }),
   "/api/sessions/reset-pool": base.extend({ tier: z.enum(["flash", "balanced", "deep"]).optional() }),
@@ -310,7 +318,59 @@ const routes: Record<string, z.ZodType> = {
     citeKey: id,
     newBibtex: z.string().min(1),
   }),
-  "/api/tools/notation-guard": base.extend({ deepAiMathCheck: flag }),
+  "/api/tools/notation-guard": base.extend({
+    deepAiMathCheck: flag,
+    unsavedBuffers: z.record(relativePath, z.string().max(2 * 1024 * 1024)).optional(),
+  }),
+  "/api/tools/reverse-outline": base.extend({
+    entryTex: tex.optional(),
+    unsavedBuffers: z.record(relativePath, z.string().max(2 * 1024 * 1024)).optional(),
+  }),
+  "/api/tools/reverse-outline-save": base.extend({
+    paragraphId: z.string().min(1).max(320).optional(),
+    gist: z.string().max(1000).optional(),
+    role: z.enum(["gap", "claim", "evidence", "limitation", "context"]).optional(),
+    confirmed: flag,
+    confirmedHash: z.string().max(64).optional(),
+    claimId: z.string().min(1).max(120).optional(),
+    linkedParagraphIds: z.array(z.string().min(1).max(320)).max(20).optional(),
+    linkedLabels: z.array(z.string().min(1).max(200)).max(20).optional(),
+  }),
+  "/api/tools/claim-evidence": base.extend({
+    entryTex: tex.optional(),
+    unsavedBuffers: z.record(relativePath, z.string().max(2 * 1024 * 1024)).optional(),
+  }),
+  "/api/tools/claim-evidence-pages": base.extend({
+    corpusItemId: z.string().min(1).max(240),
+  }),
+  "/api/tools/claim-evidence-status": base.extend({
+    doi: z.string().max(300).optional(),
+    title: z.string().min(1).max(1000),
+  }),
+  "/api/tools/claim-evidence-save": base.extend({
+    ifUpdatedAt: z.number().int().nonnegative().optional(),
+    previewOnly: flag,
+    restoreBackup: flag,
+    claimId: z.string().max(120).optional(),
+    texFile: tex.optional(),
+    claimSnippet: z.string().max(4096).optional(),
+    citeKeys: z.array(z.string().max(120)).max(40).optional(),
+    addEvidence: z
+      .object({
+        corpusItemId: z.string().min(1).max(240),
+        evidenceLevel: z.enum(["abstract_only", "excerpt", "verified_source_location"]),
+        targetKind: z.enum(["page", "table", "figure", "paragraph"]),
+        pageNumber: z.number().int().positive().max(10000).nullable().optional(),
+        tableOrSectionRef: z.string().max(240).optional(),
+        quotedPassage: z.string().min(1).max(4096),
+        supportDirection: z.enum(["supports", "partially_supports", "contradicts", "background_context"]),
+        applicabilityCondition: z.string().max(1000).optional(),
+      })
+      .optional(),
+    removeEvidenceId: z.string().max(120).optional(),
+    confirmReReviewEvidenceId: z.string().max(120).optional(),
+    deleteClaimId: z.string().max(120).optional(),
+  }),
   "/api/tools/bib-add-from-corpus": base.extend({
     corpusItemId: z.string().min(1),
     bibFile: z.string().optional(),
@@ -328,6 +388,7 @@ const routes: Record<string, z.ZodType> = {
   }),
   "/api/tools/generate-table": base.extend({
     fileRelPath: relativePath.regex(/\.(?:csv|tsv|json|md|txt)$/i).optional(),
+    datasetKey: z.string().max(320).optional(),
     caption: z.string().optional(),
     label: z.string().optional(),
     doubleColumn: flag,
@@ -336,10 +397,489 @@ const routes: Record<string, z.ZodType> = {
     decimals: z.union([z.string().regex(/^\d{0,2}$/), z.number().int().min(0).max(20)]).optional(),
     directions: z.record(z.string(), z.enum(["min", "max", "none"])).optional(),
   }),
+  "/api/tools/data-dictionary": base.extend({
+    scope: z.enum(["paper", "code"]).optional(),
+    fileRelPath: relativePath.regex(/\.(?:csv|tsv|json|md|txt)$/i).optional(),
+    rawDataText: z
+      .string()
+      .max(4 * 1024 * 1024)
+      .optional(),
+    datasetKey: z.string().max(320).optional(),
+  }),
+  "/api/tools/data-dictionary-save": base.extend({
+    datasetKey: z.string().min(1).max(320),
+    columns: z
+      .array(
+        z.object({
+          name: z.string().min(1).max(200),
+          fieldType: z.enum(["identifier", "categorical", "metric", "pvalue", "uncertainty", "text"]),
+          unit: z.string().max(64).optional(),
+          direction: z.enum(["max", "min", "none"]),
+          precision: z.number().int().min(0).max(20).nullable().optional(),
+          missingCodes: z.array(z.string().max(64)).max(40).optional(),
+          role: z.enum(["none", "row_label", "group", "pair_id"]),
+          uncertaintyKind: z.enum(["none", "sd", "se", "ci95", "iqr", "unspecified"]),
+          confirmed: flag,
+        }),
+      )
+      .min(1)
+      .max(200),
+  }),
+  "/api/tools/table-insert-plan": base.extend({
+    targetTexFile: tex,
+    targetTexContent: z
+      .string()
+      .max(12 * 1024 * 1024)
+      .optional(),
+    cursorOffset: z.number().int().min(0).optional(),
+    entryTex: tex.optional(),
+    tableLatex: z
+      .string()
+      .min(1)
+      .max(2 * 1024 * 1024),
+    writeToDisk: flag,
+    expectedTargetVersion: fileHash.optional(),
+    unsavedBuffers: z.record(relativePath, z.string().max(2 * 1024 * 1024)).optional(),
+    registerBinding: z
+      .object({
+        source: z
+          .object({
+            scope: z.enum(["paper", "code"]),
+            fileRelPath: relativePath,
+            sourceVersion: fileHash,
+            datasetKey: z.string().min(1).max(320),
+          })
+          .optional(),
+        params: z
+          .object({
+            caption: z.string().optional(),
+            doubleColumn: flag,
+            highlightBest: flag,
+            decimals: z.number().int().min(0).max(20).optional(),
+            directions: z.record(z.string(), z.enum(["min", "max", "none"])).optional(),
+          })
+          .optional(),
+        sourceRows: z.array(z.array(z.string())).max(20005).optional(),
+        bestSummary: z.record(z.string(), z.object({ winner: z.string(), value: z.string() })).optional(),
+      })
+      .optional(),
+  }),
+  "/api/tools/data-impact-scan": base.extend({
+    unsavedBuffers: z.record(relativePath, z.string().max(2 * 1024 * 1024)).optional(),
+  }),
+  "/api/tools/table-refresh-plan": base.extend({
+    bindingId: z.string().min(1).max(240),
+    unsavedBuffers: z.record(relativePath, z.string().max(2 * 1024 * 1024)).optional(),
+  }),
+  "/api/tools/table-refresh-apply": base.extend({
+    bindingId: z.string().min(1).max(240),
+    strategy: z.enum(["preserve_manual", "overwrite_regenerated", "keep_manual"]),
+    expectedFileVersion: fileHash.optional(),
+    expectedSourceVersion: fileHash.optional(),
+  }),
+  "/api/tools/table-refresh-undo": base.extend({
+    backupId: z.string().min(1).max(200),
+    bindingId: z.string().max(240).optional(),
+  }),
+  "/api/tools/plot-generate": base.extend({
+    fileRelPath: relativePath.regex(/\.(?:csv|tsv|json|md|txt)$/i).optional(),
+    rawDataText: z
+      .string()
+      .max(4 * 1024 * 1024)
+      .optional(),
+    datasetKey: z.string().max(320).optional(),
+    expectedSourceVersion: fileHash.optional(),
+    plotType: z.enum(["scatter", "paired_dot_line", "line", "interval"]),
+    figureBaseName: z.string().max(120).optional(),
+    subDir: relativePath.optional(),
+    xCol: z.string().max(200).optional(),
+    yCol: z.string().max(200).optional(),
+    groupCol: z.string().max(200).optional(),
+    pairCol: z.string().max(200).optional(),
+    errCol: z.string().max(200).optional(),
+    lowCol: z.string().max(200).optional(),
+    highCol: z.string().max(200).optional(),
+    title: z.string().max(300).optional(),
+    xLabel: z.string().max(200).optional(),
+    yLabel: z.string().max(200).optional(),
+    caption: z.string().max(2000).optional(),
+    label: z.string().max(200).optional(),
+    uncertaintyNote: z.string().max(300).optional(),
+    widthPt: z.number().min(200).max(760).optional(),
+    heightPt: z.number().min(160).max(600).optional(),
+    lockedSeriesColors: z.record(z.string(), z.string().regex(/^#[0-9a-fA-F]{3,6}$/)).optional(),
+    previewOnly: flag,
+    allowOverwrite: flag,
+  }),
+  "/api/tools/plot-redraw": base.extend({
+    bindingId: z.string().max(240).optional(),
+    specRelPath: relativePath.regex(/\.plot\.json$/i).optional(),
+    caption: z.string().max(2000).optional(),
+    title: z.string().max(300).optional(),
+    xLabel: z.string().max(200).optional(),
+    yLabel: z.string().max(200).optional(),
+  }),
+  "/api/tools/plot-undo": base.extend({
+    backupId: z.string().min(1).max(200),
+  }),
+  "/api/tools/pdf-figure-check": base.extend({
+    pdfRelPath: relativePath.regex(/\.pdf$/i).optional(),
+  }),
+  "/api/tools/pdf-figure-kind-save": base.extend({
+    figureKey: z.string().min(1).max(360),
+    figureKind: z.enum(["unconfirmed", "photo", "combo", "line_art"]),
+  }),
+  "/api/submission/preflight": base.extend({
+    journalId: z.string().max(512).optional(),
+    stage: submissionStage.optional(),
+    articleType: submissionArticleType.optional(),
+    entryTex: tex.optional(),
+    pdfRelPath: relativePath.regex(/\.pdf$/i).optional(),
+    unsavedBuffers: z.record(relativePath, z.string().max(2 * 1024 * 1024)).optional(),
+  }),
+  "/api/submission/preflight-exception": base.extend({
+    ruleId: z.string().max(320).optional(),
+    reason: z.string().max(2000).optional(),
+    clear: flag,
+    restoreBackup: flag,
+    ifUpdatedAt: z.number().int().nonnegative().optional(),
+  }),
+  "/api/submission/bundle-config": base.extend({
+    watchTerms: z.array(z.string().max(200)).max(200).optional(),
+    anonymousMode: flag,
+    requireBbl: flag,
+    supplementaryFiles: z.array(relativePath).max(64).optional(),
+    restoreBackup: flag,
+    ifUpdatedAt: z.number().int().nonnegative().optional(),
+  }),
+  "/api/submission/bundle-plan": base.extend({
+    entryTex: tex.optional(),
+    journalId: z.string().max(512).optional(),
+    stage: submissionStage.optional(),
+    articleType: submissionArticleType.optional(),
+    anonymousMode: flag,
+    requireBbl: flag,
+    watchTerms: z.array(z.string().max(200)).max(200).optional(),
+    supplementaryFiles: z.array(relativePath).max(64).optional(),
+    pdfRelPath: relativePath.regex(/\.pdf$/i).optional(),
+  }),
+  "/api/submission/bundle-build": base.extend({
+    entryTex: tex.optional(),
+    expectedEntryVersion: fileHash.optional(),
+    journalId: z.string().max(512).optional(),
+    stage: submissionStage.optional(),
+    articleType: submissionArticleType.optional(),
+    anonymousMode: flag,
+    requireBbl: flag,
+    watchTerms: z.array(z.string().max(200)).max(200).optional(),
+    supplementaryFiles: z.array(relativePath).max(64).optional(),
+    allowBuildWithWarnings: flag,
+  }),
+  "/api/submission/materials": base.extend({
+    journalId: z.string().max(512).optional(),
+    stage: submissionStage.optional(),
+    articleType: submissionArticleType.optional(),
+    entryTex: tex.optional(),
+  }),
+  "/api/submission/materials-save": base.extend({
+    ifUpdatedAt: z.number().int().nonnegative().optional(),
+    previewOnly: flag,
+    restoreBackup: flag,
+    autoFillFromSystemLogs: flag,
+    separateTitlePageRequired: flag,
+    authors: z
+      .array(
+        z.object({
+          id: z.string().max(120).optional(),
+          name: z.string().min(1).max(200),
+          affiliation: z.string().max(400).optional(),
+          email: z.string().max(200).optional(),
+          orcid: z.string().max(80).optional(),
+          isCorresponding: flag,
+          creditRoles: z.array(z.string().max(120)).max(24).optional(),
+        }),
+      )
+      .max(100)
+      .optional(),
+    competingInterestsText: z.string().max(4000).optional(),
+    fundingStatementText: z.string().max(4000).optional(),
+    ethicsStatementText: z.string().max(4000).optional(),
+    reportingChecklistName: z.string().max(300).optional(),
+    addExternalAiTool: z
+      .object({
+        toolName: z.string().min(1).max(200),
+        modelOrVersion: z.string().max(200).optional(),
+        usagePurpose: z
+          .enum([
+            "grammar_polish",
+            "translation",
+            "code_or_plot_script",
+            "literature_search",
+            "brainstorming",
+            "other",
+          ])
+          .optional(),
+        sectionsAffected: z.string().max(400).optional(),
+        humanVerificationNote: z.string().max(1000).optional(),
+      })
+      .optional(),
+    removeExternalAiToolId: z.string().max(120).optional(),
+    confirmAllAuthorsApproved: z
+      .object({
+        confirmed: z.boolean(),
+        confirmedByName: z.string().max(200).optional(),
+        note: z.string().max(1000).optional(),
+      })
+      .optional(),
+    updateAiDeclaration: z
+      .object({
+        choice: z.enum(["unselected", "used_ai_disclosed", "no_ai_used"]).optional(),
+        confirmedByAuthor: flag,
+        confirmedByName: z.string().max(200).optional(),
+        statementText: z.string().max(6000).optional(),
+      })
+      .optional(),
+  }),
+  "/api/submission/revision-state": base.extend({
+    round: z.number().int().positive().max(20).optional(),
+    entryTex: tex.optional(),
+    unsavedBuffers: z.record(relativePath, z.string().max(2 * 1024 * 1024)).optional(),
+  }),
+  "/api/submission/revision-import": base.extend({
+    round: z.number().int().positive().max(20).optional(),
+    decisionType: z
+      .enum(["major_revision", "minor_revision", "reject_resubmit", "conditional_accept"])
+      .optional(),
+    rawDecisionLetter: z
+      .string()
+      .max(512 * 1024)
+      .optional(),
+    replaceExistingRound: flag,
+    restoreBackup: flag,
+    ifUpdatedAt: z.number().int().nonnegative().optional(),
+  }),
+  "/api/submission/revision-item-save": base.extend({
+    round: z.number().int().positive().max(20).optional(),
+    ifUpdatedAt: z.number().int().nonnegative().optional(),
+    commentId: z.string().min(1).max(80),
+    splitSubPrompts: z.array(z.string().min(1).max(4000)).max(20).optional(),
+    subId: z.string().max(80).optional(),
+    promptExcerpt: z.string().max(4000).optional(),
+    assignee: z.string().max(160).optional(),
+    resolutionMode: z.enum(["manuscript_change", "no_change_with_reason"]).optional(),
+    changeSummary: z.string().max(4000).optional(),
+    authorReply: z.string().max(16000).optional(),
+    noChangeReason: z.string().max(8000).optional(),
+    status: z.enum(["open", "in_progress", "resolved"]).optional(),
+    bindEvidence: z
+      .object({
+        texFile: tex,
+        anchorSnippet: z.string().min(1).max(4096),
+        sectionOrLabel: z.string().max(200).optional(),
+        pdfRelPath: relativePath.regex(/\.pdf$/i).optional(),
+      })
+      .optional(),
+    clearEvidenceIds: z.array(z.string().max(120)).max(50).optional(),
+    closeParentComment: flag,
+  }),
+  "/api/submission/revision-resync": base.extend({
+    round: z.number().int().positive().max(20).optional(),
+    subId: z.string().max(80).optional(),
+    ifUpdatedAt: z.number().int().nonnegative().optional(),
+  }),
+  "/api/submission/revision-export": base.extend({
+    round: z.number().int().positive().max(20).optional(),
+    entryTex: tex.optional(),
+    compilePdf: flag,
+    allowIncompleteDraft: flag,
+  }),
+  "/api/submission/ai-assist": agent.extend({
+    task: z.enum(["preflight_fix", "anonymity_prose_audit", "draft_material", "draft_revision_reply"]),
+    materialKind: z.enum(["cover_letter", "highlights", "significance"]).optional(),
+    journalId: z.string().max(512).optional(),
+    stage: submissionStage.optional(),
+    articleType: submissionArticleType.optional(),
+    round: z.number().int().positive().max(20).optional(),
+    commentId: z.string().max(80).optional(),
+    subId: z.string().max(80).optional(),
+    customInstruction: z.string().max(4000).optional(),
+  }),
+  "/api/submission/material-write": base.extend({
+    fileName: relativePath.regex(/\.(?:md|txt|tex)$/i),
+    content: z
+      .string()
+      .min(1)
+      .max(256 * 1024),
+    overwrite: flag,
+  }),
+  "/api/p2/zotero/fetch": base.extend({
+    baseUrl: z.string().max(300).optional(),
+    collectionKey: z.string().max(120).optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+    targetBibRel: relativePath.regex(/\.bib$/i).optional(),
+  }),
+  "/api/p2/zotero/compare": base.extend({
+    format: z.enum(["bibtex", "csl-json"]).optional(),
+    rawText: z
+      .string()
+      .max(2 * 1024 * 1024)
+      .optional(),
+    candidates: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
+    targetBibRel: relativePath.regex(/\.bib$/i).optional(),
+  }),
+  "/api/p2/zotero/import": base.extend({
+    targetBibRel: relativePath.regex(/\.bib$/i).optional(),
+    candidates: z.array(z.record(z.string(), z.unknown())).max(500),
+    selectedExternalIds: z.array(z.string().max(240)).max(500),
+    ifBibVersion: z.string().max(128).optional(),
+    previewOnly: flag,
+  }),
+  "/api/p2/workbook/inspect": base.extend({
+    fileRelPath: relativePath.regex(/\.xlsx?m?$/i),
+    sheetName: z.string().max(200).optional(),
+    headerRow: z.number().int().min(1).max(1000).optional(),
+    columnTypeOverrides: z
+      .record(z.string().max(120), z.enum(["auto", "text", "id", "number", "date", "category"]))
+      .optional(),
+    previewOffset: z.number().int().min(0).max(500000).optional(),
+    previewLimit: z.number().int().min(1).max(500).optional(),
+  }),
+  "/api/p2/workbook/analyze": base.extend({
+    fileRelPath: relativePath.regex(/\.xlsx?m?$/i),
+    sheetName: z.string().max(200).optional(),
+    headerRow: z.number().int().min(1).max(1000).optional(),
+    columnTypeOverrides: z
+      .record(z.string().max(120), z.enum(["auto", "text", "id", "number", "date", "category"]))
+      .optional(),
+    steps: z.array(z.record(z.string(), z.unknown())).max(60),
+    saveRecipe: flag,
+    ifUpdatedAt: z.number().int().nonnegative().optional(),
+  }),
+  "/api/p2/scripts/save": base.extend({
+    ifUpdatedAt: z.number().int().nonnegative().optional(),
+    linkId: z.string().max(120).optional(),
+    label: z.string().max(200).optional(),
+    scriptRelPath: relativePath.optional(),
+    scriptScope: z.enum(["paper", "code"]).optional(),
+    workingDirScope: z.enum(["paper", "code"]).optional(),
+    inputFiles: z.array(relativePath).max(60).optional(),
+    outputFiles: z.array(relativePath).max(60).optional(),
+    linkedLabels: z.array(z.string().max(120)).max(60).optional(),
+    randomSeed: z.string().max(80).optional(),
+    deleteLinkId: z.string().max(120).optional(),
+  }),
+  "/api/p2/scripts/preview": base.extend({ linkId: z.string().min(1).max(120) }),
+  "/api/p2/scripts/run": base.extend({
+    linkId: z.string().min(1).max(120),
+    explicitUserConfirm: z.boolean(),
+    seedOverride: z.string().max(80).optional(),
+  }),
+  "/api/p2/checklist/state": base.extend({
+    checklistId: z.enum(["claim-2024", "neurips-ml", "tripod-ai", "prisma-2020", "strobe"]).optional(),
+  }),
+  "/api/p2/checklist/save": base.extend({
+    checklistId: z.enum(["claim-2024", "neurips-ml", "tripod-ai", "prisma-2020", "strobe"]),
+    ifUpdatedAt: z.number().int().nonnegative().optional(),
+    setActiveOnly: flag,
+    itemNumber: z.string().max(40).optional(),
+    status: z.enum(["unreviewed", "has_evidence", "needs_addition", "not_applicable"]).optional(),
+    locationFile: z.string().max(300).optional(),
+    locationSection: z.string().max(200).optional(),
+    locationLine: z.number().int().positive().nullable().optional(),
+    locationPage: z.number().int().positive().nullable().optional(),
+    evidenceQuote: z.string().max(2000).optional(),
+    rationale: z.string().max(2000).optional(),
+    confirmedBy: z.string().max(120).optional(),
+  }),
+  "/api/p2/checklist/export": base.extend({
+    checklistId: z.enum(["claim-2024", "neurips-ml", "tripod-ai", "prisma-2020", "strobe"]),
+  }),
+  "/api/p2/collab/export": base.extend({ entryTex: tex.optional() }),
+  "/api/p2/collab/import": base.extend({
+    rawJson: z
+      .string()
+      .max(2 * 1024 * 1024)
+      .optional(),
+    payload: z.record(z.string(), z.unknown()).optional(),
+    ifUpdatedAt: z.number().int().nonnegative().optional(),
+  }),
+  "/api/p2/chinese/inspect": base.extend({
+    entryTex: tex.optional(),
+    unsavedBuffers: z.record(tex, z.string().max(4 * 1024 * 1024)).optional(),
+  }),
+  "/api/p2/chinese/save": base.extend({
+    ifUpdatedAt: z.number().int().nonnegative().optional(),
+    presetId: z
+      .enum(["cn-journal-gbt7714-2025", "cn-journal-gbt7714-2015", "cn-thesis-master", "cn-thesis-phd"])
+      .optional(),
+    bibStandardVersion: z.enum(["GBT7714-2015", "GBT7714-2025"]).optional(),
+    requireBilingualAbstract: z.boolean().optional(),
+    requireBilingualCaptions: z.boolean().optional(),
+    requireToc: z.boolean().optional(),
+    institutionOverlay: z.record(z.string(), z.unknown()).nullable().optional(),
+    setOverride: z
+      .object({
+        ruleKey: z.string().min(1).max(120),
+        chosenSource: z.enum(["journal_or_national", "institution", "custom"]),
+        effectiveValue: z.string().min(1).max(200),
+        reason: z.string().min(1).max(1000),
+      })
+      .optional(),
+    clearOverrideKey: z.string().max(120).optional(),
+  }),
+  "/api/p2/venues/compare": base.extend({
+    venueIds: z.array(id).min(2).max(6),
+    stage: submissionStage.optional(),
+    articleType: submissionArticleType.optional(),
+  }),
+  "/api/p2/proof/compare": base.extend({
+    accepted: z.object({
+      fileRelPath: relativePath.optional(),
+      rawText: z
+        .string()
+        .max(2 * 1024 * 1024)
+        .optional(),
+      label: z.string().max(200).optional(),
+    }),
+    proof: z.object({
+      fileRelPath: relativePath.optional(),
+      rawText: z
+        .string()
+        .max(2 * 1024 * 1024)
+        .optional(),
+      label: z.string().max(200).optional(),
+    }),
+  }),
+  "/api/p2/archive/create": base.extend({
+    venueName: z.string().min(1).max(200),
+    manuscriptId: z.string().max(120).optional(),
+    finalDoi: z.string().max(200).optional(),
+    finalCitation: z.string().max(1000).optional(),
+    submissionReceiptNote: z.string().max(2000).optional(),
+    publicDataUrl: z.string().max(500).optional(),
+    publicCodeUrl: z.string().max(500).optional(),
+    license: z.string().max(120).optional(),
+    includeFiles: z.array(z.object({ relPath: relativePath, role: z.string().max(80) })).max(100),
+    correctionListMarkdown: z
+      .string()
+      .max(512 * 1024)
+      .optional(),
+  }),
+  "/api/p2/archive/verify": base.extend({ archiveDirRel: relativePath }),
   "/api/file": editableFile,
   "/api/config/paper": paperUpdate,
   "/api/config/global": globalUpdate,
   "/api/config/journal-create": journalCreate,
+  "/api/config/venue-check": base.extend({
+    journalId: id,
+    stage: submissionStage.optional(),
+    articleType: submissionArticleType.optional(),
+    pageCount: z.number().positive().max(1000).optional(),
+    totalPages: z.number().positive().max(1000).optional(),
+    mainTextPages: z.number().positive().max(1000).optional(),
+    referencePages: z.number().nonnegative().max(1000).optional(),
+    abstractWords: z.number().nonnegative().max(20000).optional(),
+  }),
   "/api/file/create": file.extend({ content: z.string().optional() }),
   "/api/file/delete": file.extend({ version: fileHash }),
   "/api/folder/create": file,
@@ -363,6 +903,10 @@ const routes: Record<string, z.ZodType> = {
   "/api/workspaces/snapshot": base.extend({
     workspaceId: id.optional(),
     snapshot: z.record(z.string(), z.unknown()).optional(),
+  }),
+  "/api/workspaces/create-starter": base.extend({
+    lang: z.enum(["en", "zh"]),
+    mode: z.enum(["current", "new_workspace"]).optional(),
   }),
   "/api/compile": base.extend({ texFile: tex, currentFile: flag }),
   "/api/git/init": commit,

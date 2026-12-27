@@ -21,6 +21,7 @@ function setPreviewMode(mode) {
   const showInteractive = mode === "pdf" && !state.rawPdfMode;
   const showRaw = mode === "pdf" && state.rawPdfMode;
   $("pdfSelectionModes").hidden = !showInteractive;
+  if ($("togglePdfReviewMarksBtn")) $("togglePdfReviewMarksBtn").hidden = !showInteractive;
   if (!showInteractive) resetPdfSelection($("pdfInteractiveView"));
   $("pdfInteractiveView").style.display = showInteractive ? "flex" : "none";
   $("pdfFrame").style.display = showRaw ? "block" : "none";
@@ -29,6 +30,9 @@ function setPreviewMode(mode) {
 
   const pdfCtrlDisplay = mode === "pdf" ? "inline-flex" : "none";
   $("pdfSelect").style.display = mode === "pdf" ? "inline-block" : "none";
+  if ($("pdfColumnModeSelect")) {
+    $("pdfColumnModeSelect").style.display = showInteractive ? "inline-block" : "none";
+  }
   $("imgSelect").style.display = mode === "img" ? "inline-block" : "none";
   $("openFigLightboxBtn").style.display = mode === "img" ? "inline-flex" : "none";
   $("pdfZoomGroup").style.display = showInteractive ? "inline-flex" : "none";
@@ -76,7 +80,15 @@ async function renderInteractivePdfInto(containerId, relPath, forceReload = fals
     '<div class="skeleton-bar" style="width:72%;"></div>' +
     "</div>";
   try {
-    const res = await fetch("/api/pdf/layout?path=" + encodeURIComponent(relPath) + "&t=" + Date.now());
+    const colMode = state.pdfColumnMode || "auto";
+    const res = await fetch(
+      "/api/pdf/layout?path=" +
+        encodeURIComponent(relPath) +
+        "&columnMode=" +
+        encodeURIComponent(colMode) +
+        "&t=" +
+        Date.now(),
+    );
     if (!res.ok) throw new Error("PDF 页面解析失败");
     const docLayout = await res.json();
     if (pdfRequests.get(box) !== request) return;
@@ -153,7 +165,17 @@ async function renderInteractivePdfInto(containerId, relPath, forceReload = fals
 
       const badge = document.createElement("div");
       badge.className = "pdf-page-badge";
-      badge.textContent = p.page + " / " + docLayout.pageCount;
+      const meta = p.layoutMeta;
+      const metaTag =
+        meta && meta.layoutKind === "sparse_two_column"
+          ? " · 稀疏双栏(中)"
+          : meta && meta.confidence === "low"
+            ? " · 低置信分栏"
+            : meta && meta.layoutKind === "mixed_spanning" && meta.confidence === "medium"
+              ? " · 跨栏混排"
+              : "";
+      badge.textContent = p.page + " / " + docLayout.pageCount + metaTag;
+      if (meta?.note) badge.title = meta.note;
 
       card.appendChild(img);
       card.appendChild(annotLayer);
@@ -250,4 +272,17 @@ function popoutPdf(relPath) {
     "_blank",
     "noopener,width=980,height=1100",
   );
+}
+
+if ($("pdfColumnModeSelect")) {
+  $("pdfColumnModeSelect").value = state.pdfColumnMode || "auto";
+  $("pdfColumnModeSelect").addEventListener("change", () => {
+    state.pdfColumnMode = $("pdfColumnModeSelect").value || "auto";
+    if (state.activePdf && state.previewMode === "pdf" && !state.rawPdfMode) {
+      renderInteractivePdfInto("pdfInteractiveView", state.activePdf, true);
+    }
+    if (layout.showCompare && state.cmpPdf && state.cmpMode === "pdf") {
+      renderInteractivePdfInto("cmpPdfInteractiveView", state.cmpPdf, true);
+    }
+  });
 }

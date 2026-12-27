@@ -16,6 +16,21 @@ function fetch(path, options) {
   }
   return client.request(path, options);
 }
+function makeInitialPipeline() {
+  return {
+    save: "idle",
+    git: "idle",
+    gitNote: "",
+    compile: "idle",
+    previewStale: false,
+    staleReason: "",
+    lastCompiledVersion: "",
+    firstErrorLoc: null,
+    lastBatchBackupId: "",
+    lastBatchFiles: [],
+  };
+}
+
 let store = { activeId: "", workspaces: [] };
 let state = {
   workspace: null,
@@ -38,17 +53,30 @@ let state = {
   previewMode: "pdf",
   rawPdfMode: false,
   pdfZoom: 1.0,
+  pdfColumnMode: "auto",
   cmpMode: "pdf",
   cmpPdf: "",
   cmpMd: "",
+  pipeline: makeInitialPipeline(),
 };
 
 const DEFAULT_LAYOUT = {
+  workspaceMode: "auto",
   showSidebar: true,
   showEditor: true,
   showPreview: true,
   showCompare: false,
   showAi: true,
+  aiFloating: false,
+  aiMaximized: false,
+  aiFloatX: null,
+  aiFloatY: null,
+  aiFloatW: 860,
+  aiFloatH: 780,
+  showPdfReviewMarks: true,
+  frComposerCollapsed: false,
+  frDiffStyle: "split",
+  frFoldDecided: false,
   swapped: false,
   sidebarWidth: 260,
   editorFlex: 1,
@@ -164,6 +192,85 @@ function renderWordDiffHtml(oldStr, newStr) {
   return out.join("");
 }
 
+// Editorial Split Diff (Original vs Proposed — stacked in sidebar, 2-column side-by-side in wide floating window)
+function renderSplitDiffHtml(oldStr, newStr) {
+  const a = String(oldStr || "")
+    .trim()
+    .split(/(\s+)/);
+  const b = String(newStr || "")
+    .trim()
+    .split(/(\s+)/);
+  let oldHtml = "";
+  let newHtml = "";
+  if (a.length * b.length > 20000) {
+    oldHtml = '<span class="diff-del-soft">' + escapeHtml(oldStr) + "</span>";
+    newHtml = '<span class="diff-ins-soft">' + escapeHtml(newStr) + "</span>";
+  } else {
+    const n = a.length,
+      m = b.length;
+    const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    let i = 0,
+      j = 0;
+    const origOut = [];
+    const propOut = [];
+    while (i < n && j < m) {
+      if (a[i] === b[j]) {
+        const esc = escapeHtml(a[i]);
+        origOut.push(esc);
+        propOut.push(esc);
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        if (a[i].trim()) origOut.push('<span class="diff-del-soft">' + escapeHtml(a[i]) + "</span>");
+        else origOut.push(escapeHtml(a[i]));
+        i++;
+      } else {
+        if (b[j].trim()) propOut.push('<span class="diff-ins-soft">' + escapeHtml(b[j]) + "</span>");
+        else propOut.push(escapeHtml(b[j]));
+        j++;
+      }
+    }
+    while (i < n) {
+      if (a[i].trim()) origOut.push('<span class="diff-del-soft">' + escapeHtml(a[i]) + "</span>");
+      else origOut.push(escapeHtml(a[i]));
+      i++;
+    }
+    while (j < m) {
+      if (b[j].trim()) propOut.push('<span class="diff-ins-soft">' + escapeHtml(b[j]) + "</span>");
+      else propOut.push(escapeHtml(b[j]));
+      j++;
+    }
+    oldHtml = origOut.join("");
+    newHtml = propOut.join("");
+  }
+  return (
+    '<div class="fr-split-diff">' +
+    '<div class="fr-diff-col fr-diff-orig">' +
+    '<div class="fr-diff-col-label">原文</div>' +
+    '<div class="fr-diff-col-body">' +
+    (oldHtml || '<span style="color:var(--muted);">(空)</span>') +
+    "</div></div>" +
+    '<div class="fr-diff-col fr-diff-prop">' +
+    '<div class="fr-diff-col-label">建议修改</div>' +
+    '<div class="fr-diff-col-body">' +
+    (newHtml || '<span style="color:var(--muted);">(删除此段)</span>') +
+    "</div></div>" +
+    "</div>"
+  );
+}
+
+function renderReviewDiffHtml(oldStr, newStr, style = layout.frDiffStyle) {
+  if (style === "inline") {
+    return '<div class="inline-diff-box">' + renderWordDiffHtml(oldStr, newStr) + "</div>";
+  }
+  return renderSplitDiffHtml(oldStr, newStr);
+}
+
 function applyThemeAndFonts() {
   const theme = layout.theme === "light" ? "light" : "dark";
   document.documentElement.setAttribute("data-theme", theme);
@@ -174,6 +281,35 @@ function applyThemeAndFonts() {
   document.documentElement.style.setProperty("--ui-font", layout.uiFont + "px");
   document.documentElement.style.setProperty("--content-font", layout.contentFont + "px");
   $("fontResetBtn").textContent = layout.contentFont + "px";
+}
+
+function isAutoCompactDesktop() {
+  return (layout.workspaceMode || "auto") === "auto" && window.innerWidth > 1100 && window.innerWidth < 1420;
+}
+
+function getEffectivePaneVisibility() {
+  const compactAuto = isAutoCompactDesktop();
+  let showSidebar = compactAuto ? false : Boolean(layout.showSidebar);
+  let showEditor = Boolean(layout.showEditor);
+  let showPreview = Boolean(layout.showPreview);
+  let showCompare = Boolean(layout.showCompare);
+  let showAi = compactAuto ? false : Boolean(layout.showAi);
+  if (!showEditor && !showPreview && !showCompare && !showAi) {
+    showPreview = true;
+  }
+  return { showSidebar, showEditor, showPreview, showCompare, showAi, compactAuto };
+}
+
+function promoteAutoLayoutToCustom() {
+  if ((layout.workspaceMode || "auto") === "auto") {
+    const eff = getEffectivePaneVisibility();
+    layout.showSidebar = eff.showSidebar;
+    layout.showEditor = eff.showEditor;
+    layout.showPreview = eff.showPreview;
+    layout.showCompare = eff.showCompare;
+    layout.showAi = eff.showAi;
+  }
+  layout.workspaceMode = "custom";
 }
 
 function applyLayout() {
@@ -189,35 +325,93 @@ function applyLayout() {
   const compare = $("comparePane");
   const ai = $("aiPane");
 
+  const isWide = window.innerWidth > 1100;
+  const eff = getEffectivePaneVisibility();
+  const floatingAi = Boolean(eff.showAi && layout.aiFloating && isWide);
+
   sidebar.style.width = Math.max(175, Math.min(600, layout.sidebarWidth || 260)) + "px";
-  ai.style.width = "";
   editor.style.flex = (layout.editorFlex || 1) + " 1 0px";
   preview.style.flex = (layout.previewFlex || 1.15) + " 1 0px";
   compare.style.flex = (layout.compareFlex || 1.15) + " 1 0px";
-  ai.style.flex = (layout.aiFlex || 0.82) + " 1 0px";
 
-  sidebar.style.display = layout.showSidebar ? "flex" : "none";
-  editor.style.display = layout.showEditor ? "flex" : "none";
-  preview.style.display = layout.showPreview ? "flex" : "none";
-  compare.style.display = layout.showCompare ? "flex" : "none";
-  ai.style.display = layout.showAi ? "flex" : "none";
-  $("aiFabBtn").style.display = layout.showAi ? "none" : "block";
+  ai.classList.toggle("is-floating", floatingAi);
+  ai.classList.toggle("is-maximized", floatingAi && Boolean(layout.aiMaximized));
+  if (floatingAi) {
+    ai.style.flex = "none";
+    ai.style.order = "";
+    if (layout.aiMaximized) {
+      const mw = Math.min(1180, Math.max(480, window.innerWidth - 48));
+      const mh = Math.min(920, Math.max(420, window.innerHeight - 64));
+      ai.style.width = mw + "px";
+      ai.style.height = mh + "px";
+      ai.style.left = Math.round((window.innerWidth - mw) / 2) + "px";
+      ai.style.top = Math.max(16, Math.round((window.innerHeight - mh) / 2)) + "px";
+    } else {
+      const fw = Math.max(360, Math.min(window.innerWidth - 24, Number(layout.aiFloatW) || 780));
+      const fh = Math.max(360, Math.min(window.innerHeight - 24, Number(layout.aiFloatH) || 740));
+      const defX = Math.max(16, window.innerWidth - fw - 28);
+      const defY = Math.max(52, Math.round((window.innerHeight - fh) / 2));
+      const fx =
+        Number.isFinite(layout.aiFloatX) && layout.aiFloatX !== null
+          ? Math.max(8 - fw + 140, Math.min(window.innerWidth - 100, layout.aiFloatX))
+          : defX;
+      const fy =
+        Number.isFinite(layout.aiFloatY) && layout.aiFloatY !== null
+          ? Math.max(8, Math.min(window.innerHeight - 64, layout.aiFloatY))
+          : defY;
+      ai.style.width = fw + "px";
+      ai.style.height = fh + "px";
+      ai.style.left = Math.round(fx) + "px";
+      ai.style.top = Math.round(fy) + "px";
+    }
+  } else {
+    ai.style.width = "";
+    ai.style.height = "";
+    ai.style.left = "";
+    ai.style.top = "";
+    ai.style.flex = (layout.aiFlex || 0.82) + " 1 0px";
+  }
+
+  sidebar.style.display = eff.showSidebar ? "flex" : "none";
+  editor.style.display = eff.showEditor ? "flex" : "none";
+  preview.style.display = eff.showPreview ? "flex" : "none";
+  compare.style.display = eff.showCompare ? "flex" : "none";
+  ai.style.display = eff.showAi ? "flex" : "none";
+  $("aiFabBtn").style.display = eff.showAi ? "none" : "block";
+
+  const floatBtn = $("floatAiBtn");
+  if (floatBtn) {
+    floatBtn.classList.toggle("toggle-on", Boolean(layout.aiFloating));
+    floatBtn.setAttribute("aria-pressed", String(Boolean(layout.aiFloating)));
+    floatBtn.dataset.icon = layout.aiFloating ? "sidebar" : "expand";
+    const span = floatBtn.querySelector("span");
+    if (span) span.textContent = layout.aiFloating ? "停靠栏" : "浮动窗";
+    floatBtn.title = layout.aiFloating
+      ? "将助手窗口停靠回右侧边栏默认版式"
+      : "切换为可自由移动和放大缩放的浮动弹窗（默认停靠右侧栏）";
+  }
+  const maxBtn = $("maxAiFloatBtn");
+  if (maxBtn) {
+    maxBtn.hidden = !floatingAi;
+    maxBtn.classList.toggle("toggle-on", Boolean(layout.aiMaximized));
+    maxBtn.title = layout.aiMaximized ? "还原浮动窗口自定义尺寸" : "一键放大至宽屏审阅尺寸";
+  }
 
   $("logDrawer").classList.toggle("expanded", Boolean(layout.logsExpanded));
   $("logToggleArrow").textContent = layout.logsExpanded ? "▾" : "▴";
 
   const visible = [];
-  if (layout.showSidebar) visible.push(sidebar);
+  if (eff.showSidebar) visible.push(sidebar);
   if (!layout.swapped) {
-    if (layout.showEditor) visible.push(editor);
-    if (layout.showPreview) visible.push(preview);
-    if (layout.showCompare) visible.push(compare);
+    if (eff.showEditor) visible.push(editor);
+    if (eff.showPreview) visible.push(preview);
+    if (eff.showCompare) visible.push(compare);
   } else {
-    if (layout.showPreview) visible.push(preview);
-    if (layout.showCompare) visible.push(compare);
-    if (layout.showEditor) visible.push(editor);
+    if (eff.showPreview) visible.push(preview);
+    if (eff.showCompare) visible.push(compare);
+    if (eff.showEditor) visible.push(editor);
   }
-  if (layout.showAi) visible.push(ai);
+  if (eff.showAi && !floatingAi) visible.push(ai);
 
   const resizers = [$("resizer0"), $("resizer1"), $("resizer2"), $("resizer3")];
   resizers.forEach((r) => {
@@ -235,17 +429,33 @@ function applyLayout() {
     }
   });
 
-  $("toggleSidebarBtn").classList.toggle("toggle-on", layout.showSidebar);
-  $("toggleEditorBtn").classList.toggle("toggle-on", layout.showEditor);
-  $("togglePreviewBtn").classList.toggle("toggle-on", layout.showPreview);
+  $("toggleSidebarBtn").classList.toggle("toggle-on", eff.showSidebar);
+  $("toggleEditorBtn").classList.toggle("toggle-on", eff.showEditor);
+  $("togglePreviewBtn").classList.toggle("toggle-on", eff.showPreview);
   $("swapLayoutBtn").classList.toggle("toggle-on", layout.swapped);
-  $("toggleCompareBtn").classList.toggle("toggle-on", layout.showCompare);
-  $("toggleAiBtn").classList.toggle("toggle-on", layout.showAi);
+  $("toggleCompareBtn").classList.toggle("toggle-on", eff.showCompare);
+  $("toggleAiBtn").classList.toggle("toggle-on", eff.showAi);
   for (const button of $("wideLayoutTools").querySelectorAll("button")) {
     button.setAttribute("aria-pressed", String(button.classList.contains("toggle-on")));
   }
+  const modeSeg = $("workspaceModeSeg");
+  if (modeSeg) {
+    const activeMode =
+      (layout.workspaceMode || "auto") === "auto"
+        ? eff.compactAuto
+          ? "writing"
+          : "full"
+        : layout.workspaceMode;
+    for (const btn of modeSeg.querySelectorAll("button[data-wsmode]")) {
+      const on = btn.dataset.wsmode === activeMode;
+      btn.classList.toggle("toggle-on", on);
+      btn.setAttribute("aria-pressed", String(on));
+    }
+  }
   saveLayout();
 }
+
+window.addEventListener("resize", () => applyLayout());
 
 // --- Universal Resizer Dragging ---
 function getFlexKey(paneId) {
@@ -319,6 +529,12 @@ $("fontIncBtn").onclick = () => {
   saveLayout();
 };
 $("fontResetBtn").onclick = () => {
+  layout.workspaceMode = DEFAULT_LAYOUT.workspaceMode;
+  layout.showSidebar = DEFAULT_LAYOUT.showSidebar;
+  layout.showEditor = DEFAULT_LAYOUT.showEditor;
+  layout.showPreview = DEFAULT_LAYOUT.showPreview;
+  layout.showCompare = DEFAULT_LAYOUT.showCompare;
+  layout.showAi = DEFAULT_LAYOUT.showAi;
   layout.uiFont = DEFAULT_LAYOUT.uiFont;
   layout.contentFont = DEFAULT_LAYOUT.contentFont;
   layout.sidebarWidth = DEFAULT_LAYOUT.sidebarWidth;
@@ -326,6 +542,8 @@ $("fontResetBtn").onclick = () => {
   layout.previewFlex = DEFAULT_LAYOUT.previewFlex;
   layout.compareFlex = DEFAULT_LAYOUT.compareFlex;
   layout.aiFlex = DEFAULT_LAYOUT.aiFlex;
+  layout.aiFloating = false;
+  layout.aiMaximized = false;
   applyLayout();
   showToast("已恢复默认字号与窗口比例", "ok");
 };

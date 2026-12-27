@@ -64,7 +64,6 @@ function handlePreviewTextSelection() {
   const menu = $("selActionMenu");
   menu.classList.remove("pdf-range-active");
   $("selSourceBtn").hidden = !textLayer;
-  $("selStashBtn").hidden = !textLayer;
   menu.style.display = "flex";
   const menuW = menu.offsetWidth || 210;
   const menuH = menu.offsetHeight || 40;
@@ -542,19 +541,18 @@ async function runStructuredSuggestionFlow(flowParams) {
         await openFile(targetTex, "paper");
 
         const compileTarget = pickDefaultEntryTex();
-        const cRes = await fetch("/api/compile", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ texFile: compileTarget, engine: $("engineSelect").value }),
-        });
-        const cData = await cRes.json();
-        await loadInfo(false);
-        if (cData.success) {
-          const outPdf = compileTarget.replace(/\.tex$/i, ".pdf");
-          if (state.pdfFiles.includes(outPdf)) openPdf(outPdf, true);
-          showToast("已写入 " + targetTex + " 并自动更新 PDF", "ok");
+        const cData = compileTarget
+          ? await executeCompileAndSyncUi(compileTarget, {
+              silentToast: true,
+              writeSummary: { count: 1, files: [targetTex] },
+            })
+          : { success: false };
+        if (cData.success && cData.deliverable !== false) {
+          showToast("已写入 " + targetTex + "，编译通过，PDF 预览已更新", "ok");
+        } else if (cData.success) {
+          showToast("已写入 " + targetTex + "，已生成预览 PDF 但存在缺字（不可直接交付）", "warn", 5000);
         } else {
-          showToast("已写入 " + targetTex + "，但编译有报错", "warn");
+          showToast("已写入 " + targetTex + "，编译失败，预览为旧版", "err", 5500);
         }
         if (selectionRun === run) closeDetailCard();
       } catch (err) {
@@ -637,10 +635,10 @@ async function runStructuredSuggestionFlow(flowParams) {
 $("selReviseBtn").onclick = (e) => {
   e.stopPropagation();
   const snap = { ...currentSelectionCtx };
-  let revMode = localStorage.getItem("pa_revise_mode") === "batch" ? "batch" : "instant";
+  const canStashPdf = Boolean(snap.pdfFile && /\.pdf$/i.test(snap.pdfFile));
 
-  openPositionedDetailCard("针对性修改", snap.page ? "PDF P" + snap.page : "选区", true);
-  renderInlineRoleBar("inlineRoleSelection", revMode === "batch" ? "batch_annotate" : "suggest", "修改模型");
+  openPositionedDetailCard("提出修改意见", snap.page ? "PDF P" + snap.page : "选区", true, snap);
+  renderInlineRoleBar("inlineRoleSelection", "suggest", "修改模型");
 
   const quickTags = [
     "表达偏口语化，改得更学术地道",
@@ -661,36 +659,24 @@ $("selReviseBtn").onclick = (e) => {
     .join(" ");
 
   $("selCardBody").innerHTML =
-    '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px;">' +
-    '<div class="seg-group" id="revModeSeg">' +
-    '<button type="button" data-rm="instant" class="' +
-    (revMode === "instant" ? "active" : "") +
-    '">即时修改</button>' +
-    '<button type="button" data-rm="batch" class="' +
-    (revMode === "batch" ? "active" : "") +
-    '">批量批注 (' +
-    stagedAnnotations.length +
-    ")</button>" +
-    "</div>" +
-    '<span id="revModeHint" style="font-size:11.5px;color:var(--muted);"></span>' +
-    "</div>" +
+    '<div class="human-note-hint">🟨 真人修改意见将以<b>黄色荧光高亮</b>标注在 PDF 上，与 Agent 蓝色审阅建议清晰区分。</div>' +
     '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">' +
     tagsHtml +
     "</div>" +
-    '<textarea id="revCritiqueInput" placeholder="输入您对这部分不满意的地方或修改要求..."></textarea>';
+    '<textarea id="revCritiqueInput" class="human-note-ta" placeholder="写下你的修改意见或要求（Ctrl+Enter 立即生成改写方案，也可先黄标暂存继续阅读）..."></textarea>';
 
   const inputEl = $("revCritiqueInput");
+  const existing = findStashedSelection(snap);
+  if (existing?.authorNote && existing.authorNote !== defaultPdfAnnotationNote) {
+    inputEl.value = existing.authorNote;
+  }
 
   const submitInstantRevision = () => {
     const critique = inputEl.value.trim() || "请针对学术表达、清晰度与严谨性优化这段内容";
     runStructuredSuggestionFlow({ snap, userInstruction: critique, round: 1, heading: "候选修改方案" });
   };
 
-  const existing = findStashedSelection(snap);
-  if (existing?.authorNote && existing.authorNote !== defaultPdfAnnotationNote) {
-    inputEl.value = existing.authorNote;
-  }
-  const stashCurrentAnnotation = (andGenerateNow = false) => {
+  const stashCurrentModification = (andGenerateNow = false) => {
     const saved = stashPdfSelection(snap, inputEl.value);
     if (!saved && !findStashedSelection(snap)) return;
     selCardPinned = false;
@@ -698,55 +684,29 @@ $("selReviseBtn").onclick = (e) => {
     if (andGenerateNow) triggerBatchAnnotationGenerate();
   };
 
-  const renderRevModeControls = () => {
-    document.querySelectorAll("#revModeSeg button").forEach((b) => {
-      b.classList.toggle("active", b.dataset.rm === revMode);
-    });
-    if (revMode === "instant") {
-      $("revModeHint").textContent = "输入后立即生成候选方案";
-      inputEl.placeholder = "输入您对这部分不满意的地方（Ctrl+Enter 立即生成修改建议）...";
-      $("selCardFooter").innerHTML =
-        '<button type="button" id="revCancelBtn" class="ghost">暂不修改</button>' +
-        '<button type="button" id="revStashSwitchBtn" class="ghost" title="先存进批注篮，继续阅读其他段落">先存为批注 (' +
-        stagedAnnotations.length +
-        ")</button>" +
-        '<button type="button" id="revSubmitBtn" class="primary">立即生成修改建议 →</button>';
-      $("revCancelBtn").onclick = () => {
-        selCardPinned = false;
-        closeDetailCard();
-      };
-      $("revStashSwitchBtn").onclick = () => stashCurrentAnnotation(false);
-      $("revSubmitBtn").onclick = submitInstantRevision;
-    } else {
-      $("revModeHint").textContent = "先暂存批注不打断阅读，攒齐后统一生成与审批";
-      inputEl.placeholder = "写下您对此处的批注或修改想法（Ctrl+Enter 暂存并继续阅读）...";
-      $("selCardFooter").innerHTML =
-        '<button type="button" id="revCancelBtn" class="ghost">取消</button>' +
-        '<button type="button" id="revStashAndRunBtn" title="暂存本条并立刻把所有批注统一发给 AI 生成建议">暂存并统一生成 (' +
-        (stagedAnnotations.length + (findStashedSelection(snap) ? 0 : 1)) +
-        ")</button>" +
-        '<button type="button" id="revStashOnlyBtn" class="primary">+ 暂存批注（继续阅读）</button>';
-      $("revCancelBtn").onclick = () => {
-        selCardPinned = false;
-        closeDetailCard();
-      };
-      $("revStashAndRunBtn").onclick = () => stashCurrentAnnotation(true);
-      $("revStashOnlyBtn").onclick = () => stashCurrentAnnotation(false);
-    }
+  const totalIfStashed = stagedAnnotations.length + (findStashedSelection(snap) ? 0 : 1);
+  $("selCardFooter").innerHTML =
+    '<button type="button" id="revCancelBtn" class="ghost">取消</button>' +
+    (canStashPdf
+      ? '<button type="button" id="revStashOnlyBtn" class="human-stash-btn" title="在 PDF 上标为黄色高亮并暂存，不打断当前阅读">🟨 黄标暂存 (' +
+        totalIfStashed +
+        ")</button>"
+      : "") +
+    (canStashPdf && stagedAnnotations.length > 0
+      ? '<button type="button" id="revStashAndRunBtn" title="暂存本条并立刻把所有黄标修改意见统一发给 AI 生成方案">暂存并统一生成 (' +
+        totalIfStashed +
+        ")</button>"
+      : "") +
+    '<button type="button" id="revSubmitBtn" class="primary">立即生成修改方案 →</button>';
+
+  $("revCancelBtn").onclick = () => {
+    selCardPinned = false;
+    closeDetailCard();
   };
+  if ($("revStashOnlyBtn")) $("revStashOnlyBtn").onclick = () => stashCurrentModification(false);
+  if ($("revStashAndRunBtn")) $("revStashAndRunBtn").onclick = () => stashCurrentModification(true);
+  $("revSubmitBtn").onclick = submitInstantRevision;
 
-  document.querySelectorAll("#revModeSeg button").forEach((b) => {
-    b.onclick = () => {
-      revMode = b.dataset.rm === "batch" ? "batch" : "instant";
-      try {
-        localStorage.setItem("pa_revise_mode", revMode);
-      } catch {}
-      renderRevModeControls();
-      inputEl.focus();
-    };
-  });
-
-  renderRevModeControls();
   inputEl.focus();
 
   $("selCardBody")
@@ -762,11 +722,272 @@ $("selReviseBtn").onclick = (e) => {
   inputEl.addEventListener("keydown", (ev) => {
     if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
       ev.preventDefault();
-      if (revMode === "batch") stashCurrentAnnotation(false);
-      else submitInstantRevision();
+      submitInstantRevision();
     }
   });
 };
+
+function openReviewItemPopover(itemIdx, anchorRect = null) {
+  const items = fullReviewState.items || [];
+  if (itemIdx < 0 || itemIdx >= items.length) return;
+  const item = items[itemIdx];
+  const label = "R" + (itemIdx + 1);
+
+  selectionRun++;
+  hideSelectionPopovers();
+  selCardPinned = true;
+  const card = $("selDetailCard");
+  $("selCardTitle").textContent = label + " · Agent 审阅建议";
+  $("selCardBadge").textContent =
+    (item.category || "优化") + (item.targetTexFile ? " · " + item.targetTexFile : "");
+  $("selCardQuote").textContent = item.issue || "点击下方查看词级对比与修改建议";
+  $("inlineRoleSelection").innerHTML = "";
+  $("selCardBody").scrollTop = 0;
+
+  const hasHumanNote = Boolean(
+    item.decision === "note" || (item.pendingFeedback || "").trim() || (item.lastAuthorNote || "").trim(),
+  );
+  const humanText = item.pendingFeedback || item.lastAuthorNote || "";
+
+  $("selCardBody").innerHTML =
+    '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:8px;">' +
+    '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+    '<span class="fr-cat-pill agent-pill">' +
+    label +
+    " / 共 " +
+    items.length +
+    " 条</span>" +
+    (Array.isArray(item.factWarnings) && item.factWarnings.length
+      ? '<span class="fr-cat-pill" style="color:var(--warn);border:1px solid var(--warn);">⚠ 需核对：' +
+        escapeHtml(item.factWarnings.join("、")) +
+        "</span>"
+      : "") +
+    "</div>" +
+    '<div style="display:flex;gap:4px;">' +
+    '<button type="button" id="popPrevRevBtn" class="mini-btn ghost"' +
+    (itemIdx === 0 ? " disabled" : "") +
+    ">◀ 上一条</button>" +
+    '<button type="button" id="popNextRevBtn" class="mini-btn ghost"' +
+    (itemIdx >= items.length - 1 ? " disabled" : "") +
+    ">下一条 ▶</button>" +
+    '<button type="button" id="popJumpSrcBtn" class="mini-btn ghost" title="在左侧编辑器定位该句源码">源稿 ↗</button>' +
+    '<button type="button" id="popOpenInListBtn" class="mini-btn ghost" title="在审阅面板定位此卡片">审阅窗</button>' +
+    "</div>" +
+    "</div>" +
+    (item.authorReply
+      ? '<div class="fr-reply-banner" style="margin-bottom:8px;"><b>Agent 调整说明：</b>' +
+        escapeHtml(item.authorReply) +
+        "</div>"
+      : "") +
+    '<div id="popRevDiffBox" style="margin-bottom:6px;">' +
+    renderSplitDiffHtml(item.originalLatex, item.proposedLatex) +
+    "</div>" +
+    '<div style="display:flex;justify-content:flex-end;margin-bottom:6px;">' +
+    '<button type="button" id="popToggleTexBtn" class="link-btn">微调 LaTeX 源码</button>' +
+    "</div>" +
+    '<textarea id="popRevTexTa" class="opt-latex" style="display:none;margin-bottom:8px;" spellcheck="false">' +
+    escapeHtml(item.proposedLatex || "") +
+    "</textarea>" +
+    '<div class="human-note-box">' +
+    '<label for="popHumanNoteTa">🟨 我的修改意见（填写后在 PDF 以黄色高亮与 Agent 建议区分，参与下一轮迭代）</label>' +
+    '<textarea id="popHumanNoteTa" class="human-note-ta" rows="2" placeholder="如果不同意 Agent 改法，写下你的修改想法...">' +
+    escapeHtml(humanText) +
+    "</textarea>" +
+    "</div>";
+
+  $("selCardFooter").innerHTML =
+    '<button type="button" id="popSkipRevBtn" class="ghost' +
+    (item.decision === "skip" ? " toggle-on" : "") +
+    '">跳过</button>' +
+    '<button type="button" id="popSaveNoteBtn" class="human-stash-btn' +
+    (hasHumanNote && item.decision === "note" ? " active" : "") +
+    '">🟨 保存修改意见</button>' +
+    '<button type="button" id="popAgreeRevBtn" class="' +
+    (item.decision === "agree" ? "toggle-on" : "") +
+    '">' +
+    (item.decision === "agree" ? "✓ 已标记同意（再点取消）" : "✓ 标记同意") +
+    "</button>" +
+    '<button type="button" id="popApplyNowBtn" class="primary" title="立即将此条修改写入源稿并重编 PDF">⚡ 立即采纳此条</button>';
+
+  card.style.display = "flex";
+  const cardW = card.offsetWidth || 560;
+  const cardH = Math.min(card.offsetHeight || 420, window.innerHeight - 24);
+  if (anchorRect) {
+    let left = Math.round(anchorRect.right + 12);
+    if (left + cardW > window.innerWidth - 12) {
+      left = Math.max(12, Math.round(anchorRect.left - cardW - 12));
+    }
+    if (left < 12) left = Math.max(12, Math.min(window.innerWidth - cardW - 12, Math.round(anchorRect.left)));
+    const top = Math.max(12, Math.min(window.innerHeight - cardH - 12, Math.round(anchorRect.top - 16)));
+    card.style.left = left + "px";
+    card.style.top = top + "px";
+  } else {
+    card.style.left = Math.max(12, Math.round((window.innerWidth - cardW) / 2)) + "px";
+    card.style.top = "72px";
+  }
+
+  // Highlight matching card in Full Review list if rendered
+  const matchingCard = $("frList")?.querySelector('[data-review-idx="' + itemIdx + '"]');
+  if (matchingCard) {
+    $("frList")
+      .querySelectorAll(".fr-item.focus-ring")
+      .forEach((el) => el.classList.remove("focus-ring"));
+    matchingCard.classList.add("focus-ring");
+    if (layout.showAi && fullReviewState.mode === "review") {
+      matchingCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+
+  const texTa = $("popRevTexTa");
+  const diffBox = $("popRevDiffBox");
+  const noteTa = $("popHumanNoteTa");
+
+  const stepPopoverTo = (nextIdx) => {
+    if (nextIdx < 0 || nextIdx >= items.length) return;
+    scrollToPdfReviewItem(nextIdx);
+    requestAnimationFrame(() => {
+      const nextBadge = $("pdfInteractiveView")?.querySelector(
+        '.pdf-hl-badge[data-review-idx="' + nextIdx + '"]',
+      );
+      openReviewItemPopover(nextIdx, nextBadge ? nextBadge.getBoundingClientRect() : anchorRect);
+    });
+  };
+  $("popPrevRevBtn").onclick = () => stepPopoverTo(itemIdx - 1);
+  $("popNextRevBtn").onclick = () => stepPopoverTo(itemIdx + 1);
+  $("popJumpSrcBtn").onclick = () => jumpToTexSnippet(item.targetTexFile, item.originalLatex);
+  $("popOpenInListBtn").onclick = () => {
+    if (!layout.showAi) toggleAiPane(true);
+    switchAiSubTab("review");
+    focusAndScrollReviewCard(itemIdx, false);
+  };
+
+  $("popToggleTexBtn").onclick = () => {
+    const show = texTa.style.display === "none";
+    texTa.style.display = show ? "block" : "none";
+    $("popToggleTexBtn").textContent = show ? "收起源码" : "微调 LaTeX 源码";
+    if (show) texTa.focus();
+  };
+
+  texTa.addEventListener("input", () => {
+    item.proposedLatex = texTa.value;
+    diffBox.innerHTML = renderSplitDiffHtml(item.originalLatex, item.proposedLatex);
+    scheduleSnapshotSave();
+  });
+
+  const syncPopDecisionButtons = () => {
+    const isAgreed = item.decision === "agree";
+    const isSkipped = item.decision === "skip";
+    $("popAgreeRevBtn").classList.toggle("toggle-on", isAgreed);
+    $("popAgreeRevBtn").textContent = isAgreed ? "✓ 已标记同意（再点取消）" : "✓ 标记同意";
+    $("popSkipRevBtn").classList.toggle("toggle-on", isSkipped);
+  };
+
+  $("popSkipRevBtn").onclick = () => {
+    item.decision = "skip";
+    syncPopDecisionButtons();
+    renderFullReviewList();
+    scheduleSnapshotSave();
+    showToast("已将 " + label + " 设为跳过", "ok", 1400);
+  };
+
+  $("popSaveNoteBtn").onclick = () => {
+    const note = noteTa.value.trim();
+    if (!note) {
+      noteTa.focus();
+      showToast("请先输入你的修改意见", "warn", 1800);
+      return;
+    }
+    item.pendingFeedback = note;
+    item.decision = "note";
+    syncPopDecisionButtons();
+    renderFullReviewList();
+    scheduleSnapshotSave();
+    showToast("已保存 " + label + " 的真人修改意见（已在 PDF 切换为黄色高亮）", "ok", 2200);
+    closeDetailCard();
+  };
+
+  $("popAgreeRevBtn").onclick = () => {
+    const nextDec = item.decision === "agree" ? "skip" : "agree";
+    item.decision = nextDec;
+    syncPopDecisionButtons();
+    renderFullReviewList();
+    scheduleSnapshotSave();
+    showToast(
+      nextDec === "agree"
+        ? "已标记同意 " + label + "（保持当前评论卡，可点「下一条 ▶」或审阅窗统一提交）"
+        : "已取消 " + label + " 的同意标记",
+      "ok",
+      1800,
+    );
+  };
+
+  $("popApplyNowBtn").onclick = async () => {
+    const applyBtn = $("popApplyNowBtn");
+    if (applyBtn.disabled) return;
+    applyBtn.disabled = true;
+    applyBtn.textContent = "正在写入...";
+    try {
+      if (!(await guardDraft())) {
+        applyBtn.disabled = false;
+        applyBtn.textContent = "⚡ 立即采纳此条";
+        return;
+      }
+      const wData = await writeSuggestions("/api/file/replace", {
+        path: item.targetTexFile,
+        version: item.version,
+        originalLatex: item.originalLatex,
+        replacementLatex: item.proposedLatex,
+        highlightChange: Boolean($("frHighlightCheck")?.checked),
+        autoGitCommit: gitState.autoCommitAi,
+      });
+      if (!wData) {
+        applyBtn.disabled = false;
+        applyBtn.textContent = "⚡ 立即采纳此条";
+        return;
+      }
+      for (const other of fullReviewState.items) {
+        if (other.targetTexFile === item.targetTexFile && wData.version) {
+          other.version = wData.version;
+        }
+      }
+      fullReviewState.appliedHistory.push({ ...item, decision: "agree" });
+      fullReviewState.items = fullReviewState.items.filter((x) => x !== item);
+      await loadInfo(false);
+      await openFile(item.targetTexFile, "paper");
+      const compileTex = pickDefaultEntryTex();
+      const cData = compileTex
+        ? await executeCompileAndSyncUi(compileTex, {
+            silentToast: true,
+            writeSummary: { count: 1, files: [item.targetTexFile] },
+          })
+        : { success: false };
+      fullReviewState.lastWriteOutcome = {
+        count: 1,
+        compileOk: Boolean(cData?.success),
+        deliverable: cData?.deliverable !== false,
+        previewStale: !cData?.success,
+        gitStatus: wData.gitStatus || "skipped",
+        gitHash: wData.gitCommittedHash || "",
+        gitError: wData.gitError || "",
+        backupId: wData.backupId || "",
+      };
+      renderFullReviewList();
+      scheduleSnapshotSave();
+      closeDetailCard();
+      if (cData.success && cData.deliverable !== false) {
+        showToast("已采纳 " + label + " 并写入 " + item.targetTexFile + "，PDF 已更新", "ok", 2800);
+      } else if (cData.success) {
+        showToast("已采纳 " + label + "，PDF 已生成但存在缺字告警", "warn", 4200);
+      } else {
+        showToast("已写入 " + label + "，但编译失败，当前预览为旧版", "err", 4800);
+      }
+    } catch (err) {
+      applyBtn.disabled = false;
+      applyBtn.textContent = "⚡ 立即采纳此条";
+      showToast("采纳失败：" + (err.message || String(err)), "err", 4200);
+    }
+  };
+}
 
 $("selSuggestBtn").onclick = async (e) => {
   e.stopPropagation();

@@ -14,7 +14,7 @@ function getTemplateContent(tpl, filePath) {
   if (tpl === "article") {
     return [
       "\\documentclass[11pt]{article}",
-      "\\usepackage{amsmath,graphicx,geometry}",
+      "\\usepackage{amsmath,graphicx,booktabs,geometry}",
       "\\geometry{margin=1in}",
       "",
       "\\title{" + title + "}",
@@ -30,6 +30,31 @@ function getTemplateContent(tpl, filePath) {
       "",
       "\\section{Introduction}",
       "Introduction text.",
+      "",
+      "\\end{document}",
+      "",
+    ].join("\n");
+  }
+  if (tpl === "article-zh") {
+    return [
+      "\\documentclass[11pt]{article}",
+      "\\usepackage[UTF8,fontset=fandol]{ctex}",
+      "\\usepackage{amsmath,amssymb,graphicx,booktabs,geometry}",
+      "\\geometry{a4paper,margin=2.4cm}",
+      "",
+      "\\title{" + title + "}",
+      "\\author{作者姓名}",
+      "\\date{\\today}",
+      "",
+      "\\begin{document}",
+      "\\maketitle",
+      "",
+      "\\begin{abstract}",
+      "在此填写中文摘要内容。",
+      "\\end{abstract}",
+      "",
+      "\\section{引言}",
+      "在此开始撰写正文（建议使用 XeLaTeX 编译）。",
       "",
       "\\end{document}",
       "",
@@ -54,7 +79,8 @@ $("newFileCreateBtn").onclick = async () => {
   const relPath = $("newFilePath").value.trim();
   if (!relPath || !(await guardDraft())) return;
   const scope = $("newFileScope").value;
-  const content = getTemplateContent($("newFileTemplate").value, relPath);
+  const tplChoice = $("newFileTemplate").value;
+  const content = getTemplateContent(tplChoice, relPath);
 
   const res = await fetch("/api/file/create", {
     method: "POST",
@@ -65,6 +91,9 @@ $("newFileCreateBtn").onclick = async () => {
   if (!res.ok || data.error) {
     showToast(data.error || "新建文件失败", "err");
     return;
+  }
+  if (tplChoice === "article-zh") {
+    $("engineSelect").value = "xelatex";
   }
   $("newFileModal").classList.remove("open");
   await loadInfo(false);
@@ -177,22 +206,30 @@ $("toggleRawPdfBtn").onclick = () => {
 
 // --- Layout Controls ---
 $("toggleSidebarBtn").onclick = () => {
-  layout.showSidebar = !layout.showSidebar;
+  const cur = getEffectivePaneVisibility().showSidebar;
+  promoteAutoLayoutToCustom();
+  layout.showSidebar = !cur;
   applyLayout();
 };
 $("toggleEditorBtn").onclick = () => {
-  layout.showEditor = !layout.showEditor;
+  const cur = getEffectivePaneVisibility().showEditor;
+  promoteAutoLayoutToCustom();
+  layout.showEditor = !cur;
   applyLayout();
 };
 $("hideEditorBtn").onclick = () => {
+  promoteAutoLayoutToCustom();
   layout.showEditor = false;
   applyLayout();
 };
 $("togglePreviewBtn").onclick = () => {
-  layout.showPreview = !layout.showPreview;
+  const cur = getEffectivePaneVisibility().showPreview;
+  promoteAutoLayoutToCustom();
+  layout.showPreview = !cur;
   applyLayout();
 };
 $("hidePreviewBtn").onclick = () => {
+  promoteAutoLayoutToCustom();
   layout.showPreview = false;
   if (!layout.showEditor && !layout.showCompare && !layout.showAi) layout.showEditor = true;
   applyLayout();
@@ -210,16 +247,639 @@ $("swapLayoutBtn").onclick = toggleSwap;
 $("swapFromEditorBtn").onclick = toggleSwap;
 
 $("toggleCompareBtn").onclick = async () => {
-  layout.showCompare = !layout.showCompare;
+  const cur = getEffectivePaneVisibility().showCompare;
+  promoteAutoLayoutToCustom();
+  layout.showCompare = !cur;
   applyLayout();
   if (layout.showCompare) await setCompareMode(state.cmpMode);
 };
 $("closeCompareBtn").onclick = () => {
   if (compactScreen.matches) return selectPane("previewPane");
+  promoteAutoLayoutToCustom();
   layout.showCompare = false;
   if (!layout.showEditor && !layout.showPreview && !layout.showAi) layout.showPreview = true;
   applyLayout();
 };
+
+// --- Task Workspace Modes & Command Search (B02) ---
+function setWorkspaceTaskMode(mode, silent = false) {
+  const ed = $("editor");
+  const hadEditorFocus = document.activeElement === ed;
+  const edSnap = {
+    selStart: ed.selectionStart,
+    selEnd: ed.selectionEnd,
+    selDir: ed.selectionDirection || "none",
+    scrollTop: ed.scrollTop,
+    scrollLeft: ed.scrollLeft,
+  };
+  const pdfBox = $("pdfInteractiveView");
+  const pdfScrollTop = pdfBox ? pdfBox.scrollTop : 0;
+
+  layout.workspaceMode = mode;
+  if (mode === "writing") {
+    layout.showSidebar = false;
+    layout.showEditor = true;
+    layout.showPreview = true;
+    layout.showCompare = false;
+    layout.showAi = false;
+    layout.editorFlex = 1.08;
+    layout.previewFlex = 1.0;
+    if (state.previewMode === "img" && state.activePdf) setPreviewMode("pdf");
+    if (compactScreen.matches) selectPane("editorPane");
+  } else if (mode === "figure") {
+    layout.showSidebar = false;
+    layout.showEditor = true;
+    layout.showPreview = true;
+    layout.showCompare = false;
+    layout.showAi = true;
+    layout.editorFlex = 0.92;
+    layout.previewFlex = 1.15;
+    switchAiSubTab("illustrator");
+    if (!pdfPick && state.previewMode !== "img") setPreviewMode("img");
+    if (compactScreen.matches) selectPane("previewPane");
+  } else if (mode === "review") {
+    layout.showSidebar = false;
+    layout.showEditor = true;
+    layout.showPreview = true;
+    layout.showCompare = false;
+    layout.showAi = true;
+    layout.editorFlex = 0.95;
+    layout.previewFlex = 1.05;
+    if (state.previewMode === "img" && state.activePdf) setPreviewMode("pdf");
+    switchAiSubTab("review");
+    if (compactScreen.matches) selectPane("aiPane");
+  } else if (mode === "submission") {
+    layout.showSidebar = false;
+    layout.showEditor = true;
+    layout.showPreview = true;
+    layout.showCompare = false;
+    layout.showAi = true;
+    layout.editorFlex = 0.92;
+    layout.previewFlex = 1.03;
+    if (state.previewMode === "img" && state.activePdf) setPreviewMode("pdf");
+    switchAiSubTab("submission");
+    if (compactScreen.matches) selectPane("aiPane");
+  } else {
+    layout.workspaceMode = mode === "auto" ? "auto" : "full";
+    layout.showSidebar = true;
+    layout.showEditor = true;
+    layout.showPreview = true;
+    layout.showCompare = false;
+    layout.showAi = true;
+    layout.editorFlex = DEFAULT_LAYOUT.editorFlex;
+    layout.previewFlex = DEFAULT_LAYOUT.previewFlex;
+    layout.aiFlex = DEFAULT_LAYOUT.aiFlex;
+    if (state.previewMode === "img" && state.activePdf && !state.activeImage) setPreviewMode("pdf");
+    if (compactScreen.matches) selectPane("editorPane");
+  }
+
+  applyLayout();
+  updateLineNumbers();
+  syncWritingQuickBarVisibility();
+
+  try {
+    ed.setSelectionRange(edSnap.selStart, edSnap.selEnd, edSnap.selDir);
+  } catch {}
+  ed.scrollTop = edSnap.scrollTop;
+  ed.scrollLeft = edSnap.scrollLeft;
+  if (pdfBox && state.previewMode === "pdf") {
+    pdfBox.scrollTop = pdfScrollTop;
+  }
+  if (hadEditorFocus && layout.showEditor && (!compactScreen.matches || singlePane === "editorPane")) {
+    ed.focus({ preventScroll: true });
+    ed.scrollTop = edSnap.scrollTop;
+  }
+  requestAnimationFrame(() => {
+    ed.scrollTop = edSnap.scrollTop;
+    paintLineNumbers();
+    if (pdfBox && state.previewMode === "pdf") pdfBox.scrollTop = pdfScrollTop;
+  });
+
+  if (!silent) {
+    const labels = {
+      writing: "写作模式（宽屏源码 + PDF + 顶部写作工具栏：提纲/术语/引用证据/三线表/AI 助写）",
+      figure: "图表模式（插图预览与绘图修改助手）",
+      review: "审阅模式（源码、PDF R1 标记与审阅队列联动）",
+      submission: "投稿与返修工作台（合规核查 · 交付包 · 投稿材料 · 返修三件套 · Agent 助手）",
+      full: "标准四栏高级布局",
+      auto: "自适应布局",
+    };
+    showToast("已切换至 " + (labels[mode] || mode), "ok", 2100);
+  }
+}
+
+function updateWritingQuickWordCount() {
+  const pill = $("wqWordCountPill");
+  const ed = $("editor");
+  if (!pill || !ed) return;
+  const raw =
+    ed.selectionEnd > ed.selectionStart ? ed.value.slice(ed.selectionStart, ed.selectionEnd) : ed.value;
+  const plain = raw
+    .replace(/%[^\n]*/g, " ")
+    .replace(/\\[a-zA-Z@]+\*?(?:\[[^\]]*\])?/g, " ")
+    .replace(/[{}~$^&_]/g, " ");
+  const cjk = (plain.match(/[\u4e00-\u9fa5]/g) || []).length;
+  const en = (plain.replace(/[\u4e00-\u9fa5]/g, " ").match(/[A-Za-z0-9]+(?:[-'][A-Za-z0-9]+)*/g) || [])
+    .length;
+  const total = cjk + en;
+  pill.textContent = (ed.selectionEnd > ed.selectionStart ? "选区 " : "") + total + " 词";
+}
+
+function syncWritingQuickBarVisibility() {
+  const bar = $("writingQuickBar");
+  if (!bar) return;
+  const show = layout.workspaceMode === "writing";
+  bar.hidden = !show;
+  if (show) updateWritingQuickWordCount();
+}
+
+let wqWordCountTimer = 0;
+$("editor").addEventListener("input", () => {
+  if (!$("writingQuickBar") || $("writingQuickBar").hidden) return;
+  clearTimeout(wqWordCountTimer);
+  wqWordCountTimer = setTimeout(updateWritingQuickWordCount, 180);
+});
+$("editor").addEventListener("select", () => {
+  if ($("writingQuickBar") && !$("writingQuickBar").hidden) updateWritingQuickWordCount();
+});
+
+async function openToolsAtTab(tab) {
+  await $("openToolsBtn").onclick();
+  switchToolsTab(tab);
+}
+if ($("wqOutlineBtn")) {
+  $("wqOutlineBtn").onclick = () => void openToolsAtTab("outline");
+}
+if ($("wqNotationBtn")) {
+  $("wqNotationBtn").onclick = async () => {
+    await openToolsAtTab("notation");
+    if ($("toolNotationRunBtn")) $("toolNotationRunBtn").click();
+  };
+}
+if ($("wqEvidenceBtn")) {
+  $("wqEvidenceBtn").onclick = () => void openToolsAtTab($("toolPanelEvidence") ? "evidence" : "bib");
+}
+if ($("wqTableBtn")) {
+  $("wqTableBtn").onclick = () => void openToolsAtTab("table");
+}
+if ($("wqAiPolishBtn")) {
+  $("wqAiPolishBtn").onclick = () => {
+    const ed = $("editor");
+    const sel = ed.value.slice(ed.selectionStart, ed.selectionEnd).trim();
+    const prompt = sel
+      ? "请按当前目标期刊的写作风格润色以下 LaTeX 选段，严格保留所有数值、单位、\\cite、\\ref 与数学公式不变：\n\n" +
+        sel.slice(0, 2400)
+      : "请按当前目标期刊风格润色我当前打开的 LaTeX 章节草稿，重点提升学术地道性与句间衔接，严格保留数值、公式和引用不变。";
+    switchAiSubTab("chat");
+    if (!layout.showAi) toggleAiPane(true);
+    $("aiInput").value = prompt;
+    $("aiInput").focus();
+    showToast("已将润色上下文填入写作对话助手（按 Enter 发送）", "ok", 2200);
+  };
+}
+if ($("wqAiLogicBtn")) {
+  $("wqAiLogicBtn").onclick = () => {
+    switchAiSubTab("chat");
+    if (!layout.showAi) toggleAiPane(true);
+    $("aiInput").value =
+      "请对照当前论文的摘要、研究空缺、核心主张和实验结果，检查论证逻辑是否闭环、是否存在缺少证据支撑的结论，并指出最需要补强或收紧的段落。";
+    $("aiInput").focus();
+    showToast("已填入逻辑与摘要一致性诊断提示（按 Enter 发送）", "ok", 2200);
+  };
+}
+
+$("wsModeWritingBtn").onclick = () => {
+  recordRecentTask("mode:writing", "切换至写作模式");
+  setWorkspaceTaskMode("writing");
+};
+$("wsModeFigureBtn").onclick = () => {
+  recordRecentTask("mode:figure", "切换至图表模式");
+  setWorkspaceTaskMode("figure");
+};
+$("wsModeReviewBtn").onclick = () => {
+  recordRecentTask("mode:review", "切换至审阅模式");
+  setWorkspaceTaskMode("review");
+};
+$("wsModeSubBtn").onclick = () => {
+  recordRecentTask("mode:submission", "切换至投稿与返修模式");
+  setWorkspaceTaskMode("submission");
+};
+$("wsModeFullBtn").onclick = () => {
+  recordRecentTask("mode:full", "恢复标准四栏高级布局");
+  setWorkspaceTaskMode("full");
+};
+
+const RECENT_TASKS_KEY = "pa_recent_tasks_v1";
+function loadRecentTasks() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(RECENT_TASKS_KEY) || "[]");
+    return Array.isArray(parsed) ? parsed.filter((x) => x && typeof x.id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+function recordRecentTask(id, label) {
+  try {
+    const prev = loadRecentTasks().filter((x) => x.id !== id);
+    prev.unshift({ id, label: label || id, ts: Date.now() });
+    localStorage.setItem(RECENT_TASKS_KEY, JSON.stringify(prev.slice(0, 6)));
+  } catch {}
+}
+
+let cmdActiveIdx = 0;
+let cmdRenderedActions = [];
+
+function getCommandRegistry() {
+  const cmds = [
+    {
+      id: "mode:writing",
+      group: "工作区模式",
+      label: "切换至写作模式（宽屏源码 + PDF）",
+      keywords: "writing 写作 专注 宽屏 收起侧栏",
+      run: () => setWorkspaceTaskMode("writing"),
+    },
+    {
+      id: "mode:figure",
+      group: "工作区模式",
+      label: "切换至图表模式（插图检视 + 绘图助手）",
+      keywords: "figure 图表 插图 绘图 illustrator",
+      run: () => setWorkspaceTaskMode("figure"),
+    },
+    {
+      id: "mode:review",
+      group: "工作区模式",
+      label: "切换至审阅模式（全文审阅队列 + R1 标记）",
+      keywords: "review 审阅 修改 批注 R1",
+      run: () => setWorkspaceTaskMode("review"),
+    },
+    {
+      id: "mode:submission",
+      group: "工作区模式",
+      label: "切换至投稿与返修模式（合规核查 · 匿名包 · 材料 · 返修三件套）",
+      keywords: "submission 投稿 返修 合规 检查 匿名 材料 回复信",
+      run: () => setWorkspaceTaskMode("submission"),
+    },
+    {
+      id: "sub:preflight",
+      group: "投稿与返修",
+      label: "运行投稿前可解释规则核查",
+      keywords: "preflight 投稿 规则 页数 模板 边界 核查",
+      run: () => {
+        setWorkspaceTaskMode("submission", true);
+        onOpenSubmissionTab("preflight");
+        void runUiSubmissionPreflight(false);
+      },
+    },
+    {
+      id: "sub:bundle",
+      group: "投稿与返修",
+      label: "检查五面匿名交付包与离线副本重建",
+      keywords: "bundle anonymous 匿名 假名 交付包 bbl 副本重建",
+      run: () => {
+        setWorkspaceTaskMode("submission", true);
+        onOpenSubmissionTab("bundle");
+      },
+    },
+    {
+      id: "sub:materials",
+      group: "投稿与返修",
+      label: "核对投稿材料清单与作者确认 AI 使用声明",
+      keywords: "materials ai highlights cover letter 材料 亮点 声明",
+      run: () => {
+        setWorkspaceTaskMode("submission", true);
+        onOpenSubmissionTab("materials");
+      },
+    },
+    {
+      id: "sub:revision",
+      group: "投稿与返修",
+      label: "打开返修意见子问题拆分与三件套同步导出",
+      keywords: "revision rebuttal response 返修 审稿意见 回复信 清稿 标记稿",
+      run: () => {
+        setWorkspaceTaskMode("submission", true);
+        onOpenSubmissionTab("revision");
+      },
+    },
+    {
+      id: "mode:full",
+      group: "工作区模式",
+      label: "恢复标准四栏高级布局",
+      keywords: "full 四栏 标准 高级 恢复默认布局",
+      run: () => setWorkspaceTaskMode("full"),
+    },
+    {
+      id: "act:save",
+      group: "常用操作",
+      label: "保存当前文件",
+      hint: "Ctrl+S",
+      keywords: "save 保存 写入",
+      run: () => $("saveBtn").click(),
+    },
+    {
+      id: "act:compile",
+      group: "常用操作",
+      label: "保存并编译主稿 PDF",
+      hint: "Ctrl+Enter",
+      keywords: "compile build pdf 编译 主稿",
+      run: () => $("compileBtn").click(),
+    },
+    {
+      id: "act:float-ai",
+      group: "常用操作",
+      label: layout.aiFloating ? "将 AI 助手窗停靠回右侧默认栏" : "将 AI 助手窗弹出为可缩放自由浮动窗",
+      keywords: "float dock ai 浮动窗 停靠 弹窗 放大 助手",
+      run: () => $("floatAiBtn").click(),
+    },
+    {
+      id: "act:toggle-r1",
+      group: "常用操作",
+      label: layout.showPdfReviewMarks
+        ? "隐藏 PDF 上的 Agent 审阅建议标记 (R1)"
+        : "显示 PDF 上的 Agent 审阅建议标记 (R1)",
+      keywords: "r1 mark pdf agent 建议 标记 显示 隐藏",
+      run: () => $("togglePdfReviewMarksBtn").click(),
+    },
+    {
+      id: "act:toggle-sidebar",
+      group: "常用操作",
+      label: "展开 / 收起左侧文件目录栏",
+      keywords: "sidebar tree 目录 文件栏 侧栏",
+      run: () => $("toggleSidebarBtn").click(),
+    },
+    {
+      id: "tool:outline",
+      group: "学术工具",
+      label: "打开反向提纲与贡献证据对照",
+      keywords: "outline 反向提纲 段落 段意 贡献 证据 摘要",
+      run: async () => {
+        await $("openToolsBtn").onclick();
+        if (document.querySelector('#toolsTabSeg [data-ttab="outline"]')) {
+          switchToolsTab("outline");
+        }
+      },
+    },
+    {
+      id: "tool:notation",
+      group: "学术工具",
+      label: "扫描全文缩写、期刊引用规范与数学符号",
+      keywords: "notation acronym 缩写 术语 符号 一致性",
+      run: async () => {
+        await $("openToolsBtn").onclick();
+        switchToolsTab("notation");
+      },
+    },
+    {
+      id: "tool:table",
+      group: "学术工具",
+      label: "实验数据转 Booktabs 三线表",
+      keywords: "table csv booktabs 三线表 表格 数据",
+      run: async () => {
+        await $("openToolsBtn").onclick();
+        switchToolsTab("table");
+      },
+    },
+    {
+      id: "tool:bib",
+      group: "学术工具",
+      label: "文献题录与撤稿索引核验",
+      keywords: "bib citation reference 文献 撤稿 核验",
+      run: async () => {
+        await $("openToolsBtn").onclick();
+        switchToolsTab("bib");
+      },
+    },
+    {
+      id: "p2:zotero",
+      group: "扩展生态 P2",
+      label: "Zotero 本地只读连接与 BibTeX/CSL-JSON 对照导入",
+      keywords: "zotero csl bibtex import 文献 导入 只读",
+      run: () => openP2ToolTab("zotero"),
+    },
+    {
+      id: "p2:workbook",
+      group: "扩展生态 P2",
+      label: "XLSX 工作簿无宏导入与分析记录",
+      keywords: "xlsx excel workbook 工作簿 表格 隐藏行 公式",
+      run: () => openP2ToolTab("workbook"),
+    },
+    {
+      id: "p2:scripts",
+      group: "扩展生态 P2",
+      label: "Python/R/Quarto/Notebook 数据脚本关联与复现",
+      keywords: "script python r quarto notebook 脚本 复现 种子",
+      run: () => openP2ToolTab("scripts"),
+    },
+    {
+      id: "p2:checklist",
+      group: "扩展生态 P2",
+      label: "研究类型专用检查表（CLAIM / NeurIPS / TRIPOD / PRISMA / STROBE）",
+      keywords: "checklist claim neurips tripod prisma strobe 检查表 报告规范",
+      run: () => openP2ToolTab("checklist"),
+    },
+    {
+      id: "p2:collab",
+      group: "扩展生态 P2",
+      label: "导师与合作者离线审阅包导出与多评阅人批注合并",
+      keywords: "collaborator advisor review packet 合作者 导师 审阅包",
+      run: () => openP2ToolTab("collab"),
+    },
+    {
+      id: "p2:chinese",
+      group: "扩展生态 P2",
+      label: "中文期刊与学位论文配置（GB/T 7714—2015/2025）",
+      keywords: "chinese thesis gbt 7714 中文 学位论文 期刊 双语",
+      run: () => openP2ToolTab("chinese"),
+    },
+    {
+      id: "p2:venues",
+      group: "扩展生态 P2",
+      label: "多刊会选刊与转投成本并排比较",
+      keywords: "venue transfer compare 选刊 转投 比较",
+      run: () => openP2ToolTab("venues"),
+    },
+    {
+      id: "p2:proof",
+      group: "扩展生态 P2",
+      label: "出版社校样核查与只读研究归档 (SHA-256)",
+      keywords: "proof archive doi 校样 负号 图例 归档",
+      run: () => openP2ToolTab("proof"),
+    },
+    {
+      id: "act:journal",
+      group: "投稿与版本",
+      label: "设置目标期刊、投稿阶段与稿件类型",
+      keywords: "journal venue 目标期刊 投稿 页数 模板",
+      run: () => $("openJournalQuickBtn").click(),
+    },
+    {
+      id: "act:git",
+      group: "投稿与版本",
+      label: "打开 Git 论文版本时间线与红蓝对比",
+      keywords: "git version diff 版本 历史 对比 回退",
+      run: () => $("gitVersionBtn").click(),
+    },
+    {
+      id: "act:env-check",
+      group: "入门与环境",
+      label: "运行本地环境能力自检（TeX / Poppler / Orca / Git）",
+      keywords: "env check 环境 自检 poppler xelatex orca",
+      run: () => $("starterEnvBtn").click(),
+    },
+    {
+      id: "act:starter-en",
+      group: "入门与环境",
+      label: "新建离线英文示例论文工作区",
+      keywords: "starter sample english 英文 示例 新建",
+      run: () => $("wsStarterEnBtn").click(),
+    },
+    {
+      id: "act:starter-zh",
+      group: "入门与环境",
+      label: "新建离线中文示例论文工作区 (XeLaTeX + ctex)",
+      keywords: "starter sample chinese 中文 示例 新建 ctex",
+      run: () => $("wsStarterZhBtn").click(),
+    },
+  ];
+
+  const seenFiles = new Set();
+  const pushFileCmd = (f, scope) => {
+    const key = scope + ":" + f;
+    if (!f || seenFiles.has(key)) return;
+    seenFiles.add(key);
+    cmds.push({
+      id: "file:" + key,
+      group: scope === "code" ? "关联代码文件" : "论文项目文件",
+      label: (scope === "code" ? "[代码] " : "") + f,
+      hint: "打开文件",
+      keywords: f.toLowerCase(),
+      run: () => {
+        if (scope === "paper" && isFigureFile(f)) openFigurePreview(f, scope, true);
+        else if (scope === "paper" && f.toLowerCase().endsWith(".pdf")) openPdf(f, true);
+        else handleAssetOrTextClick(f, scope);
+      },
+    });
+  };
+  for (const f of state.texFiles || []) pushFileCmd(f, "paper");
+  for (const f of state.bibFiles || []) pushFileCmd(f, "paper");
+  for (const f of state.mdFiles || []) pushFileCmd(f, "paper");
+  for (const f of (state.assetFiles || []).slice(0, 60)) pushFileCmd(f, "paper");
+  for (const f of (state.codeFiles || []).slice(0, 60)) pushFileCmd(f, "code");
+  return cmds;
+}
+
+function renderCommandPaletteList() {
+  const q = $("cmdPaletteInput").value.trim().toLowerCase();
+  const listEl = $("cmdPaletteList");
+  const all = getCommandRegistry();
+  const byId = new Map(all.map((c) => [c.id, c]));
+  const recents = loadRecentTasks();
+  $("cmdPaletteClearRecentBtn").hidden = recents.length === 0;
+
+  cmdRenderedActions = [];
+  let html = "";
+
+  const appendSection = (title, items) => {
+    if (!items.length) return;
+    html += '<div class="cmd-group-title">' + escapeHtml(title) + "</div>";
+    for (const item of items) {
+      const idx = cmdRenderedActions.length;
+      cmdRenderedActions.push(item);
+      html +=
+        '<button type="button" role="option" class="cmd-item' +
+        (idx === cmdActiveIdx ? " is-active" : "") +
+        '" aria-selected="' +
+        String(idx === cmdActiveIdx) +
+        '" data-cmd-idx="' +
+        idx +
+        '">' +
+        '<span class="cmd-item-label">' +
+        escapeHtml(item.label) +
+        "</span>" +
+        (item.hint ? '<span class="cmd-item-hint">' + escapeHtml(item.hint) + "</span>" : "") +
+        "</button>";
+    }
+  };
+
+  if (!q) {
+    const recentItems = recents.map((r) => byId.get(r.id)).filter(Boolean);
+    if (recentItems.length) appendSection("最近任务", recentItems);
+    const nonFile = all.filter((c) => !c.id.startsWith("file:"));
+    const groups = new Map();
+    for (const c of nonFile) {
+      if (!groups.has(c.group)) groups.set(c.group, []);
+      groups.get(c.group).push(c);
+    }
+    for (const [g, items] of groups) appendSection(g, items);
+  } else {
+    const tokens = q.split(/\s+/).filter(Boolean);
+    const matched = all
+      .filter((c) => {
+        const hay = (c.label + " " + (c.keywords || "") + " " + c.group).toLowerCase();
+        return tokens.every((t) => hay.includes(t));
+      })
+      .slice(0, 32);
+    if (!matched.length) {
+      listEl.innerHTML =
+        '<div class="empty-hint" style="padding:18px;text-align:center;">未找到匹配的命令或文件</div>';
+      return;
+    }
+    if (cmdActiveIdx >= matched.length) cmdActiveIdx = 0;
+    appendSection("匹配结果 (" + matched.length + ")", matched);
+  }
+
+  if (cmdActiveIdx >= cmdRenderedActions.length) cmdActiveIdx = 0;
+  listEl.innerHTML = html;
+  for (const btn of listEl.querySelectorAll("button[data-cmd-idx]")) {
+    btn.onclick = () => executeCommandAtIndex(Number(btn.dataset.cmdIdx));
+  }
+  const activeEl = listEl.querySelector("button.cmd-item.is-active");
+  if (activeEl) activeEl.scrollIntoView({ block: "nearest" });
+}
+
+function executeCommandAtIndex(idx) {
+  const item = cmdRenderedActions[idx];
+  if (!item) return;
+  recordRecentTask(item.id, item.label);
+  $("commandPaletteModal").classList.remove("open");
+  item.run();
+}
+
+function openCommandPalette() {
+  cmdActiveIdx = 0;
+  $("cmdPaletteInput").value = "";
+  $("commandPaletteModal").classList.add("open");
+  renderCommandPaletteList();
+  $("cmdPaletteInput").focus();
+}
+
+$("cmdPaletteBtn").onclick = openCommandPalette;
+$("cmdPaletteCloseBtn").onclick = () => $("commandPaletteModal").classList.remove("open");
+$("cmdPaletteClearRecentBtn").onclick = () => {
+  try {
+    localStorage.removeItem(RECENT_TASKS_KEY);
+  } catch {}
+  cmdActiveIdx = 0;
+  renderCommandPaletteList();
+};
+$("cmdPaletteInput").addEventListener("input", () => {
+  cmdActiveIdx = 0;
+  renderCommandPaletteList();
+});
+$("cmdPaletteInput").addEventListener("keydown", (e) => {
+  if (!cmdRenderedActions.length) return;
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    cmdActiveIdx = (cmdActiveIdx + 1) % cmdRenderedActions.length;
+    renderCommandPaletteList();
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    cmdActiveIdx = (cmdActiveIdx - 1 + cmdRenderedActions.length) % cmdRenderedActions.length;
+    renderCommandPaletteList();
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    executeCommandAtIndex(cmdActiveIdx);
+  }
+});
 
 $("cmpTabPdf").onclick = () => setCompareMode("pdf");
 $("cmpTabMd").onclick = () => setCompareMode("md");

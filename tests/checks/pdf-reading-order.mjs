@@ -151,4 +151,98 @@ check("PDF-ORDER7", "中英文边界保留标点和公式，模型标签句末�
   );
   assert.ok(pages[0].fullText.includes("「结论。」下一句。"));
 });
+
+check(
+  "PDF-ORDER-SPARSE-B16",
+  "稀疏双栏按左栏优先重排并输出版面置信度，支持跨页先验、跨栏图注、中文及手动切换单双栏",
+  () => {
+    // Exact E15 scenario: left column has short section title + prose; right column starts at same top y with only 2 short lines (one < 0.1*width)
+    const sparseXml = page(
+      block(
+        line(word(72, 72, "1", 8), word(86, 72, "Results", 36)),
+        line(
+          word(72, 96, "We", 16),
+          word(92, 96, "use", 18),
+          word(114, 96, "25", 12),
+          word(130, 96, "samples.", 48),
+          word(182, 96, "We", 16),
+          word(202, 96, "report", 34),
+          word(240, 96, "F1=0.80.", 48),
+        ),
+        line(
+          word(72, 110, "See", 18),
+          word(94, 110, "Section", 38),
+          word(136, 110, "1", 8),
+          word(148, 110, "for", 16),
+          word(168, 110, "details.", 44),
+        ),
+        line(
+          word(72, 126, "This", 22),
+          word(98, 126, "is", 10),
+          word(112, 126, "an", 14),
+          word(130, 126, "independent", 64),
+          word(198, 126, "sentence.", 54),
+        ),
+        line(word(72, 140, "twice.", 30)),
+      ),
+      block(
+        line(
+          word(318, 72, "A", 8),
+          word(330, 72, "second", 36),
+          word(370, 72, "column", 38),
+          word(412, 72, "begins.", 38),
+          word(454, 72, "The", 20),
+          word(478, 72, "method", 40),
+        ),
+        line(word(318, 86, "remains", 42), word(364, 86, "unchanged.", 54)),
+      ),
+    );
+    const autoPages = parsePdfPages(sparseXml);
+    assert.equal(autoPages[0].layoutMeta?.layoutKind, "sparse_two_column");
+    assert.equal(autoPages[0].layoutMeta?.confidence, "medium");
+    const autoSents = pdfSentences(autoPages).map((s) => s.text);
+    const idxSamples = autoSents.findIndex((s) => s.includes("25 samples"));
+    const idxSecond = autoSents.findIndex((s) => s.includes("second column begins"));
+    assert.ok(
+      idxSamples >= 0 && idxSecond > idxSamples,
+      "Left column prose must precede sparse right column",
+    );
+
+    // Manual single-column override switches back to pure top-to-bottom y order
+    const singlePages = parsePdfPages(sparseXml, { columnMode: "single" });
+    assert.equal(singlePages[0].layoutMeta?.layoutKind, "single_column");
+    const singleSents = pdfSentences(singlePages).map((s) => s.text);
+    assert.ok(
+      singleSents.findIndex((s) => s.includes("second column")) <
+        singleSents.findIndex((s) => s.includes("25 samples")),
+    );
+
+    // Multi-page document prior: page 1 strong two-column helps page 2 with only 1 tiny word in right column + spanning figure* caption
+    const twoPageXml =
+      page(
+        block(
+          line(word(60, 80, "LeftA.", 200), word(320, 80, "RightA.", 200)),
+          line(word(60, 96, "LeftB.", 200), word(320, 96, "RightB.", 200)),
+          line(word(60, 112, "LeftC.", 200), word(320, 112, "RightC.", 200)),
+        ),
+      ) +
+      page(
+        block(
+          line(word(60, 60, "Figure 1: Full-width spanning caption across both columns.", 480)),
+          line(word(60, 140, "中文左栏第一句。左栏继续描述实验。", 210)),
+          line(word(60, 156, "中文左栏第二句结束。", 190)),
+          line(word(320, 140, "右栏收尾。", 56)),
+        ),
+      );
+    const multiPages = parsePdfPages(twoPageXml);
+    const p2Sents = pdfSentences([multiPages[1]]).map((s) => s.text);
+    const idxCap = p2Sents.findIndex((s) => s.includes("spanning caption"));
+    const idxZhLeft = p2Sents.findIndex((s) => s.includes("中文左栏第二句"));
+    const idxZhRight = p2Sents.findIndex((s) => s.includes("右栏收尾"));
+    assert.ok(
+      idxCap >= 0 && idxZhLeft > idxCap && idxZhRight > idxZhLeft,
+      "Spanning caption -> left -> sparse right",
+    );
+  },
+);
 save("pdf-reading-order-results");

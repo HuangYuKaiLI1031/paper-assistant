@@ -125,6 +125,7 @@ try {
     "package.json",
     "package-lock.json",
     "node_modules",
+    "start-workbench.bat",
   ]) {
     const src = path.join(project, entry);
     fs.cpSync(src, path.join(app, entry), {
@@ -155,6 +156,7 @@ try {
   run("pdf-source.mjs", "pdf-source");
   run("journal-matching.mjs", "journal-matching");
   run("journal-study.mjs", "journal-study");
+  run("p2.mjs", "p2");
   if (args.tex) {
     run("lifecycle.mjs", "lifecycle");
     run("tex-git.mjs", "tex");

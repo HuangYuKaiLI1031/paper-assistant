@@ -34,7 +34,7 @@ function persistDraft() {
 }
 function queueDraft() {
   clearTimeout(draftTimer);
-  draftTimer = setTimeout(persistDraft, 200);
+  draftTimer = setTimeout(persistDraft, 350);
 }
 function readSessionJSON(key) {
   try {
@@ -227,19 +227,33 @@ async function writeSuggestions(path, payload) {
   };
   let { res, body } = await send(payload);
   if (res.status === 422 && body.details?.sensitive) {
+    const reasonsByItem = body.details.reasonsByItem || {};
     const affected = (payload.items || [{ ...payload, id: "edit" }]).filter((i) =>
       body.details.sensitive.includes(i.id),
     );
-    const show = (key) => affected.map((i) => (i.targetTexFile || i.path) + "\n" + i[key]).join("\n\n");
+    const show = (key) =>
+      affected
+        .map((i) => {
+          const rs = reasonsByItem[i.id];
+          const tag = Array.isArray(rs) && rs.length ? " 【" + rs.join("；") + "】" : "";
+          return (i.targetTexFile || i.path) + tag + "\n" + i[key];
+        })
+        .join("\n\n");
+    const allReasons = [...new Set(Object.values(reasonsByItem).flat())];
     if (
       !(await reviewDialog({
-        title: "核对数值、引文与标签",
-        note: "以下 " + affected.length + " 项涉及关键内容变更。确认后才会写入整批修改。",
+        title: "核对关键科研事实与结论变更",
+        note:
+          "以下 " +
+          affected.length +
+          " 项修改涉及关键事实变更" +
+          (allReasons.length ? "（" + allReasons.join("、") + "）" : "") +
+          "。请逐项对照原文与拟写入内容，确认无误后才会写入。",
         panes: [
           ["原文", show("originalLatex")],
           ["拟写入", show("replacementLatex")],
         ],
-        accept: "已核对并写入",
+        accept: "已逐项核对并写入",
       }))
     )
       return;
@@ -251,6 +265,23 @@ async function writeSuggestions(path, payload) {
     if (detail) await reviewDialog({ title: "修改未写入", note: detail, accept: "知道了" });
     throw Error(body.error || "修改未写入");
   }
-  if (body.warning) showToast(body.warning, "warn", 5500);
+  state.pipeline.save = "saved";
+  state.pipeline.previewStale = true;
+  state.pipeline.staleReason = "已写入最新修改，等待重编更新 PDF";
+  state.pipeline.lastBatchBackupId = body.backupId || "";
+  state.pipeline.lastBatchFiles = body.touchedFiles || [];
+  state.pipeline.git = body.gitStatus || (body.gitCommittedHash ? "committed" : "skipped");
+  state.pipeline.gitNote =
+    body.gitStatus === "failed"
+      ? body.gitError || body.warning || "Git 提交未完成"
+      : body.gitCommittedHash
+        ? body.gitCommittedHash.slice(0, 7)
+        : "";
+  if (typeof syncStalePdfBanner === "function") syncStalePdfBanner();
+  if (body.gitStatus === "failed") {
+    showToast("Git 版本未记录：" + (body.gitError || "提交失败"), "warn", 5500);
+  } else if (body.warning && !body.gitError) {
+    showToast(body.warning, "warn", 5500);
+  }
   return body;
 }

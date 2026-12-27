@@ -2,7 +2,7 @@ import { MAX_DOMAIN_COLLECT_LIMIT } from "../contracts.js";
 import type { JournalArticleType } from "../journalMatching.js";
 import { type RouteContext, safeResolve } from "./context.js";
 import { inspectFigure, previewPlan } from "./illustrator.js";
-import { AppError, type UploadFile, type Attachment } from "../../lib/files.js";
+import { AppError, type UploadFile, type Attachment, fileVersion, versionOf } from "../../lib/files.js";
 import { manuscriptSample as samplePaper } from "../reviewDocuments.js";
 import { readRequestBody, sendJson } from "../httpBoundary.js";
 import { walkFiles, entryFor, isManuscript } from "../paperTree.js";
@@ -35,10 +35,52 @@ import {
   applyCustomHexPaletteToIllustrator,
   generateJournalBooktabsLatex,
   listTabularDataFiles,
+  MAX_TABULAR_FILE_BYTES,
   runNotationAndAcronymGuard,
   upgradeBibEntryInFile,
   verifyPaperBibFile,
 } from "../academicTools.js";
+import { buildReverseOutline, saveReverseOutlineNote, type ParagraphRole } from "../reverseOutline.js";
+import {
+  checkReferencePublicationNotices,
+  inspectClaimEvidenceLedger,
+  inspectCorpusSourcePages,
+  restoreClaimEvidenceFromBackup,
+  saveClaimEvidenceBinding,
+  type EvidenceLevel,
+  type EvidenceSupportDirection,
+  type EvidenceTargetKind,
+} from "../claimEvidence.js";
+import {
+  inspectDatasetWithDictionary,
+  saveDatasetDictionary,
+  type DataColumnSpec,
+} from "../dataDictionary.js";
+import {
+  applyTrackedTableRefresh,
+  collectAllLabelsInManuscript,
+  insertTableIntoManuscriptFile,
+  loadDataBindings,
+  planTrackedTableRefresh,
+  prepareTableInsertionInManuscript,
+  scanDataImpactAcrossPaper,
+  undoTrackedTableRefresh,
+  type BoundDatasetSource,
+  type TableGenerationParams,
+  type TableRefreshMergeStrategy,
+} from "../dataTraceability.js";
+import {
+  generateReproduciblePlot,
+  listSavedReproduciblePlots,
+  redrawSavedPlot,
+  undoReproduciblePlotWrite,
+  type ReproduciblePlotType,
+} from "../reproduciblePlots.js";
+import {
+  inspectCompiledPdfFigures,
+  saveConfirmedFigureKind,
+  type ConfirmedFigureKind,
+} from "../figureQualityCheck.js";
 import { taskScheduler } from "../scheduler.js";
 
 export async function libraryRoute({ req, res, url, active, signal }: RouteContext) {
@@ -352,26 +394,85 @@ export async function libraryRoute({ req, res, url, active, signal }: RouteConte
     return;
   }
 
+  if (req.method === "GET" && url.pathname === "/api/tools/tabular-file-stat") {
+    const scope = url.searchParams.get("scope") === "code" ? "code" : "paper";
+    const rel = (url.searchParams.get("path") ?? "").trim();
+    if (!rel) throw new AppError(400, "缺少数据文件路径");
+    if (scope === "code" && (!active.codeDir || !existsSync(active.codeDir))) {
+      sendJson(res, 200, {
+        ok: true,
+        exists: false,
+        scope,
+        fileRelPath: rel,
+        reason: "关联代码目录已切换或未配置",
+      });
+      return;
+    }
+    const base = scope === "code" ? (active.codeDir ?? "") : active.paperDir;
+    const abs = safeResolve(base, rel);
+    if (!abs || !existsSync(abs) || !statSync(abs).isFile()) {
+      sendJson(res, 200, {
+        ok: true,
+        exists: false,
+        scope,
+        fileRelPath: rel,
+        reason: "数据文件已被移除或更名",
+      });
+      return;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      exists: true,
+      scope,
+      fileRelPath: rel,
+      version: fileVersion(abs),
+      codeDir: scope === "code" ? active.codeDir : undefined,
+    });
+    return;
+  }
+
   if (req.method === "POST" && url.pathname === "/api/tools/generate-table") {
     const body = await readRequestBody(req);
     let rawDataText = String(body.rawDataText ?? "");
+    let sourceFile:
+      | {
+          scope: "paper" | "code";
+          fileRelPath: string;
+          version: string;
+          codeDir?: string;
+        }
+      | undefined;
     if (rawDataText.trim() && body.fileRelPath) throw new AppError(400, "请只指定一种数据来源");
     if (body.fileRelPath) {
       const scope = body.scope === "code" ? "code" : "paper";
       const base = scope === "code" ? (active.codeDir ?? "") : active.paperDir;
-      const abs = safeResolve(base, String(body.fileRelPath));
+      const fileRelPath = String(body.fileRelPath);
+      const abs = safeResolve(base, fileRelPath);
       if (!abs || !existsSync(abs) || !statSync(abs).isFile()) throw new AppError(404, "未找到指定数据文件");
-      if (statSync(abs).size > 4 * 1024 * 1024) throw new AppError(413, "表格文件超过 4 MiB 上限");
+      if (statSync(abs).size > MAX_TABULAR_FILE_BYTES) throw new AppError(413, "表格文件超过 4 MiB 上限");
+      const rawBytes = readFileSync(abs);
       try {
-        rawDataText = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(abs));
+        rawDataText = new TextDecoder("utf-8", { fatal: true }).decode(rawBytes);
       } catch (err) {
         if (err instanceof TypeError) throw new AppError(415, "表格必须使用 UTF-8 编码");
         throw err;
       }
+      sourceFile = {
+        scope,
+        fileRelPath,
+        version: versionOf(rawBytes),
+        ...(scope === "code" && active.codeDir ? { codeDir: active.codeDir } : {}),
+      };
     }
+    const datasetKey = body.datasetKey
+      ? String(body.datasetKey)
+      : sourceFile
+        ? `${sourceFile.scope}:${sourceFile.fileRelPath}`
+        : undefined;
     const generated = generateJournalBooktabsLatex({
       paperDir: active.paperDir,
       rawDataText,
+      datasetKey,
       caption: body.caption ? String(body.caption) : undefined,
       label: body.label ? String(body.label) : undefined,
       doubleColumn: body.doubleColumn !== undefined ? Boolean(body.doubleColumn) : undefined,
@@ -379,7 +480,235 @@ export async function libraryRoute({ req, res, url, active, signal }: RouteConte
       directions: body.directions as Record<string, "min" | "max" | "none"> | undefined,
       decimals: body.decimals !== undefined && body.decimals !== "" ? Number(body.decimals) : undefined,
     });
-    sendJson(res, 200, { ok: true, ...generated });
+    const existingProjectLabels = [...collectAllLabelsInManuscript(active.paperDir)];
+    sendJson(res, 200, {
+      ok: true,
+      ...generated,
+      existingProjectLabels,
+      ...(sourceFile ? { sourceFile } : {}),
+    });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/tools/data-dictionary") {
+    const body = await readRequestBody(req);
+    const rawDataText = String(body.rawDataText ?? "");
+    if (rawDataText.trim() && body.fileRelPath) throw new AppError(400, "请只指定一种数据来源");
+    const report = inspectDatasetWithDictionary({
+      paperDir: active.paperDir,
+      codeDir: active.codeDir,
+      scope: body.scope === "code" ? "code" : "paper",
+      fileRelPath: body.fileRelPath ? String(body.fileRelPath) : undefined,
+      rawDataText: body.fileRelPath ? undefined : rawDataText,
+      datasetKey: body.datasetKey ? String(body.datasetKey) : undefined,
+    });
+    sendJson(res, 200, { ok: true, ...report });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/tools/data-dictionary-save") {
+    const body = await readRequestBody(req);
+    const saved = saveDatasetDictionary({
+      paperDir: active.paperDir,
+      datasetKey: String(body.datasetKey ?? ""),
+      columns: (body.columns as Array<Omit<DataColumnSpec, "colIndex">>) ?? [],
+    });
+    sendJson(res, 200, saved);
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/tools/table-insert-plan") {
+    const body = await readRequestBody(req);
+    const reg =
+      body.registerBinding && typeof body.registerBinding === "object"
+        ? (body.registerBinding as {
+            source?: BoundDatasetSource;
+            params?: TableGenerationParams;
+            sourceRows?: string[][];
+            bestSummary?: Record<string, { winner: string; value: string }>;
+          })
+        : undefined;
+    if (body.writeToDisk === true) {
+      const inserted = insertTableIntoManuscriptFile({
+        paperDir: active.paperDir,
+        targetTexFile: String(body.targetTexFile),
+        cursorOffset: typeof body.cursorOffset === "number" ? body.cursorOffset : undefined,
+        entryTex: body.entryTex ? String(body.entryTex) : undefined,
+        tableLatex: String(body.tableLatex),
+        expectedTargetVersion: body.expectedTargetVersion ? String(body.expectedTargetVersion) : undefined,
+        registerBinding: reg,
+      });
+      sendJson(res, 200, inserted);
+      return;
+    }
+    const unsavedBuffers =
+      body.unsavedBuffers && typeof body.unsavedBuffers === "object"
+        ? (body.unsavedBuffers as Record<string, string>)
+        : undefined;
+    const plan = prepareTableInsertionInManuscript({
+      paperDir: active.paperDir,
+      targetTexFile: String(body.targetTexFile),
+      targetTexContent: body.targetTexContent !== undefined ? String(body.targetTexContent) : undefined,
+      cursorOffset: typeof body.cursorOffset === "number" ? body.cursorOffset : undefined,
+      entryTex: body.entryTex ? String(body.entryTex) : undefined,
+      tableLatex: String(body.tableLatex),
+      unsavedBuffers,
+      registerBinding: reg,
+    });
+    sendJson(res, 200, { ok: true, ...plan });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/tools/data-impact-scan") {
+    const body = await readRequestBody(req);
+    const unsavedBuffers =
+      body.unsavedBuffers && typeof body.unsavedBuffers === "object"
+        ? (body.unsavedBuffers as Record<string, string>)
+        : undefined;
+    const report = scanDataImpactAcrossPaper({
+      paperDir: active.paperDir,
+      codeDir: active.codeDir,
+      unsavedBuffers,
+    });
+    const bindings = loadDataBindings(active.paperDir);
+    sendJson(res, 200, {
+      ok: true,
+      ...report,
+      trackedTableCount: bindings.tables.length,
+      trackedFigureCount: bindings.figures.length,
+    });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/tools/table-refresh-plan") {
+    const body = await readRequestBody(req);
+    const unsavedBuffers =
+      body.unsavedBuffers && typeof body.unsavedBuffers === "object"
+        ? (body.unsavedBuffers as Record<string, string>)
+        : undefined;
+    const plan = planTrackedTableRefresh({
+      paperDir: active.paperDir,
+      codeDir: active.codeDir,
+      bindingId: String(body.bindingId),
+      unsavedBuffers,
+    });
+    sendJson(res, 200, { ok: true, ...plan });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/tools/table-refresh-apply") {
+    const body = await readRequestBody(req);
+    const applied = applyTrackedTableRefresh({
+      paperDir: active.paperDir,
+      codeDir: active.codeDir,
+      bindingId: String(body.bindingId),
+      strategy: body.strategy as TableRefreshMergeStrategy,
+      expectedFileVersion: body.expectedFileVersion ? String(body.expectedFileVersion) : undefined,
+      expectedSourceVersion: body.expectedSourceVersion ? String(body.expectedSourceVersion) : undefined,
+    });
+    sendJson(res, 200, applied);
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/tools/table-refresh-undo") {
+    const body = await readRequestBody(req);
+    const restored = await undoTrackedTableRefresh({
+      paperDir: active.paperDir,
+      backupId: String(body.backupId),
+      bindingId: body.bindingId ? String(body.bindingId) : undefined,
+    });
+    sendJson(res, 200, restored);
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/tools/plot-list") {
+    const plots = listSavedReproduciblePlots(active.paperDir, active.codeDir);
+    sendJson(res, 200, { ok: true, plots });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/tools/plot-generate") {
+    const body = await readRequestBody(req);
+    const out = generateReproduciblePlot({
+      paperDir: active.paperDir,
+      codeDir: active.codeDir,
+      scope: body.scope === "code" ? "code" : "paper",
+      fileRelPath: body.fileRelPath ? String(body.fileRelPath) : undefined,
+      rawDataText: body.rawDataText ? String(body.rawDataText) : undefined,
+      datasetKey: body.datasetKey ? String(body.datasetKey) : undefined,
+      expectedSourceVersion: body.expectedSourceVersion ? String(body.expectedSourceVersion) : undefined,
+      plotType: body.plotType as ReproduciblePlotType,
+      figureBaseName: body.figureBaseName ? String(body.figureBaseName) : undefined,
+      subDir: body.subDir ? String(body.subDir) : undefined,
+      xCol: body.xCol ? String(body.xCol) : undefined,
+      yCol: body.yCol ? String(body.yCol) : undefined,
+      groupCol: body.groupCol ? String(body.groupCol) : undefined,
+      pairCol: body.pairCol ? String(body.pairCol) : undefined,
+      errCol: body.errCol ? String(body.errCol) : undefined,
+      lowCol: body.lowCol ? String(body.lowCol) : undefined,
+      highCol: body.highCol ? String(body.highCol) : undefined,
+      title: body.title ? String(body.title) : undefined,
+      xLabel: body.xLabel ? String(body.xLabel) : undefined,
+      yLabel: body.yLabel ? String(body.yLabel) : undefined,
+      caption: body.caption ? String(body.caption) : undefined,
+      label: body.label ? String(body.label) : undefined,
+      uncertaintyNote: body.uncertaintyNote ? String(body.uncertaintyNote) : undefined,
+      widthPt: typeof body.widthPt === "number" ? body.widthPt : undefined,
+      heightPt: typeof body.heightPt === "number" ? body.heightPt : undefined,
+      lockedSeriesColors:
+        body.lockedSeriesColors && typeof body.lockedSeriesColors === "object"
+          ? (body.lockedSeriesColors as Record<string, string>)
+          : undefined,
+      previewOnly: body.previewOnly === true,
+      allowOverwrite: body.allowOverwrite === true,
+    });
+    sendJson(res, 200, out);
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/tools/plot-redraw") {
+    const body = await readRequestBody(req);
+    const out = redrawSavedPlot({
+      paperDir: active.paperDir,
+      codeDir: active.codeDir,
+      bindingId: body.bindingId ? String(body.bindingId) : undefined,
+      specRelPath: body.specRelPath ? String(body.specRelPath) : undefined,
+      overrideSpec: {
+        ...(body.caption !== undefined ? { caption: String(body.caption) } : {}),
+        ...(body.title !== undefined ? { title: String(body.title) } : {}),
+        ...(body.xLabel !== undefined ? { xLabel: String(body.xLabel) } : {}),
+        ...(body.yLabel !== undefined ? { yLabel: String(body.yLabel) } : {}),
+      },
+    });
+    sendJson(res, 200, out);
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/tools/plot-undo") {
+    const body = await readRequestBody(req);
+    const restored = await undoReproduciblePlotWrite(active.paperDir, String(body.backupId));
+    sendJson(res, 200, restored);
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/tools/pdf-figure-check") {
+    const body = await readRequestBody(req);
+    const report = await inspectCompiledPdfFigures({
+      paperDir: active.paperDir,
+      pdfRelPath: body.pdfRelPath ? String(body.pdfRelPath) : undefined,
+    });
+    sendJson(res, 200, { ok: true, ...report });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/tools/pdf-figure-kind-save") {
+    const body = await readRequestBody(req);
+    const saved = saveConfirmedFigureKind({
+      paperDir: active.paperDir,
+      figureKey: String(body.figureKey),
+      figureKind: body.figureKind as ConfirmedFigureKind,
+    });
+    sendJson(res, 200, saved);
     return;
   }
 
@@ -397,6 +726,40 @@ export async function libraryRoute({ req, res, url, active, signal }: RouteConte
     });
   }
 
+  if (req.method === "POST" && url.pathname === "/api/tools/reverse-outline") {
+    const body = await readRequestBody(req);
+    const unsavedBuffers =
+      body.unsavedBuffers && typeof body.unsavedBuffers === "object"
+        ? (body.unsavedBuffers as Record<string, string>)
+        : undefined;
+    const report = buildReverseOutline({
+      paperDir: active.paperDir,
+      entryTex: body.entryTex ? String(body.entryTex) : undefined,
+      unsavedBuffers,
+    });
+    sendJson(res, 200, { ok: true, ...report });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/tools/reverse-outline-save") {
+    const body = await readRequestBody(req);
+    const saved = saveReverseOutlineNote({
+      paperDir: active.paperDir,
+      paragraphId: body.paragraphId ? String(body.paragraphId) : undefined,
+      gist: body.gist !== undefined ? String(body.gist) : undefined,
+      role: body.role as ParagraphRole | undefined,
+      confirmed: body.confirmed !== undefined ? Boolean(body.confirmed) : undefined,
+      confirmedHash: body.confirmedHash ? String(body.confirmedHash) : undefined,
+      claimId: body.claimId ? String(body.claimId) : undefined,
+      linkedParagraphIds: Array.isArray(body.linkedParagraphIds)
+        ? (body.linkedParagraphIds as string[])
+        : undefined,
+      linkedLabels: Array.isArray(body.linkedLabels) ? (body.linkedLabels as string[]) : undefined,
+    });
+    sendJson(res, 200, saved);
+    return;
+  }
+
   if (req.method === "POST" && url.pathname === "/api/tools/notation-guard") {
     const body = await readRequestBody(req);
     const entry = entryFor(active.paperDir, undefined, loadPaperProjectConfig(active.paperDir).mainTexFile);
@@ -405,16 +768,109 @@ export async function libraryRoute({ req, res, url, active, signal }: RouteConte
       body.modelSpec && typeof body.modelSpec === "object"
         ? (body.modelSpec as Partial<TaskRoleModelSpec>)
         : undefined;
+    const unsavedBuffers =
+      body.unsavedBuffers && typeof body.unsavedBuffers === "object"
+        ? (body.unsavedBuffers as Record<string, string>)
+        : undefined;
     const report = await runNotationAndAcronymGuard({
       signal,
       paperDir: active.paperDir,
       workspaceId: active.id,
       texFiles: [],
       entry,
+      unsavedBuffers,
       deepAiMathCheck,
       inlineModelSpec,
     });
     sendJson(res, 200, { ok: true, ...report });
+    return;
+  }
+
+  if ((req.method === "GET" || req.method === "POST") && url.pathname === "/api/tools/claim-evidence") {
+    const body = req.method === "POST" ? await readRequestBody(req) : {};
+    const ledger = inspectClaimEvidenceLedger({
+      paperDir: active.paperDir,
+      entryTex: body.entryTex ? String(body.entryTex) : undefined,
+      unsavedBuffers:
+        body.unsavedBuffers && typeof body.unsavedBuffers === "object"
+          ? (body.unsavedBuffers as Record<string, string>)
+          : undefined,
+      signal,
+    });
+    const corpusItems = loadCorpusIndex(active.paperDir).map((c) => ({
+      id: c.id,
+      title: c.title,
+      authors: c.authors,
+      year: c.year,
+      venue: c.venue,
+      doi: c.doi || "",
+      hasLocalPdf: Boolean(c.localFileRel && /\.pdf$/i.test(c.localFileRel)),
+      localFileRel: c.localFileRel || "",
+    }));
+    sendJson(res, 200, { ok: true, ledger, corpusItems });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/tools/claim-evidence-pages") {
+    const body = await readRequestBody(req);
+    const pages = await inspectCorpusSourcePages({
+      paperDir: active.paperDir,
+      corpusItemId: String(body.corpusItemId ?? ""),
+      signal,
+    });
+    sendJson(res, 200, { ok: true, pages });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/tools/claim-evidence-status") {
+    const body = await readRequestBody(req);
+    const out = await checkReferencePublicationNotices({
+      paperDir: active.paperDir,
+      doi: body.doi ? String(body.doi) : undefined,
+      title: String(body.title ?? ""),
+      signal,
+    });
+    sendJson(res, 200, { ok: true, ...out });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/tools/claim-evidence-save") {
+    const body = await readRequestBody(req);
+    if (body.restoreBackup === true) {
+      const restored = restoreClaimEvidenceFromBackup(active.paperDir);
+      const ledger = inspectClaimEvidenceLedger({ paperDir: active.paperDir, signal });
+      sendJson(res, 200, { ...restored, ledger });
+      return;
+    }
+    const saved = saveClaimEvidenceBinding({
+      paperDir: active.paperDir,
+      ifUpdatedAt: typeof body.ifUpdatedAt === "number" ? body.ifUpdatedAt : undefined,
+      previewOnly: body.previewOnly === true,
+      claimId: body.claimId ? String(body.claimId) : undefined,
+      texFile: String(body.texFile ?? ""),
+      claimSnippet: String(body.claimSnippet ?? ""),
+      citeKeys: Array.isArray(body.citeKeys) ? (body.citeKeys as string[]) : undefined,
+      addEvidence:
+        body.addEvidence && typeof body.addEvidence === "object"
+          ? (body.addEvidence as {
+              corpusItemId: string;
+              evidenceLevel: EvidenceLevel;
+              targetKind: EvidenceTargetKind;
+              pageNumber?: number | null;
+              tableOrSectionRef?: string;
+              quotedPassage: string;
+              supportDirection: EvidenceSupportDirection;
+              applicabilityCondition?: string;
+            })
+          : undefined,
+      removeEvidenceId: body.removeEvidenceId ? String(body.removeEvidenceId) : undefined,
+      confirmReReviewEvidenceId: body.confirmReReviewEvidenceId
+        ? String(body.confirmReReviewEvidenceId)
+        : undefined,
+      deleteClaimId: body.deleteClaimId ? String(body.deleteClaimId) : undefined,
+    });
+    const ledger = inspectClaimEvidenceLedger({ paperDir: active.paperDir, signal });
+    sendJson(res, 200, { ...saved, ledger });
     return;
   }
 

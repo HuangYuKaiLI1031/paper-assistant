@@ -12,7 +12,7 @@ import {
 } from "../../lib/files.js";
 import { sendJson, readRequestBody } from "../httpBoundary.js";
 import type { WorkspaceFile } from "../contracts.js";
-import { applyChanges } from "./edits.js";
+import { applyChanges, undoBatchChanges } from "./edits.js";
 import type { PaperWorkspace } from "../store.js";
 
 export async function filesRoute(
@@ -31,6 +31,10 @@ export async function filesRoute(
   if (post && (route === "/api/file/replace" || route === "/api/file/batch-replace")) {
     if (scope !== "paper") throw new AppError(400, "论文修订只适用于论文目录");
     return sendJson(res, 200, await applyChanges(root, body, route.endsWith("batch-replace")));
+  }
+  if (post && route === "/api/file/undo-batch") {
+    if (scope !== "paper") throw new AppError(400, "批次撤销只适用于论文目录");
+    return sendJson(res, 200, await undoBatchChanges(root, String(body.backupId ?? "")));
   }
   if (post && route === "/api/file/upload") {
     const items = body.files as UploadFile[];

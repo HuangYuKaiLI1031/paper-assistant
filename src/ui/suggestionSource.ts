@@ -5,10 +5,21 @@ import {
   abstractRanges,
   locateSuggestion,
   findSuggestionChoices,
+  locateStructuredNavigationChoices,
+  type LocalizationConfidence,
+  type NavigationMatchKind,
   type SuggestionAnchor,
 } from "./suggestionAlignment.js";
 
 export type SourceChoice = { file: string; version: string; originalLatex: string };
+export type LocatedSourceChoice = SourceChoice & {
+  start: number;
+  line: number;
+  matchKind: NavigationMatchKind;
+  confidence: LocalizationConfidence;
+  confidenceScore: number;
+  reason: string;
+};
 export type SuggestionSource = { file: string; version: string; content: string };
 
 export function makeSourceReader(paperDir: string) {
@@ -40,14 +51,16 @@ export function makeSourceReader(paperDir: string) {
   return { readSource, suggestionDocs };
 }
 
-// Navigation may offer repeated occurrences separately, even though they
-// must never be accepted as unique write targets for a suggestion.
+// Navigation may offer repeated occurrences and structured headings/captions/formulas
+// separately with confidence metadata, even though ambiguous or non-unique targets
+// must never be accepted as automatic write targets for a suggestion.
 export function locatePdfSource(docs: SuggestionSource[], text: string, preferred: string[] = []) {
-  const choices: (SourceChoice & { start: number; line: number })[] = [];
+  const choices: LocatedSourceChoice[] = [];
   let ambiguous = false;
-  for (const doc of [...docs].sort(
+  const sortedDocs = [...docs].sort(
     (a, b) => Number(preferred.includes(b.file)) - Number(preferred.includes(a.file)),
-  )) {
+  );
+  for (const doc of sortedDocs) {
     const hit = locateSuggestion(doc.content, text);
     if (!hit) continue;
     if (hit === "ambiguous") ambiguous = true;
@@ -59,12 +72,51 @@ export function locatePdfSource(docs: SuggestionSource[], text: string, preferre
         line: doc.content.slice(0, start).split("\n").length,
         start,
         originalLatex,
+        matchKind: "prose",
+        confidence: hit === "ambiguous" ? "medium" : "high",
+        confidenceScore: hit === "ambiguous" ? 68 : 96,
+        reason: hit === "ambiguous" ? "同形原句出现多处，请人工选择目标位置" : "正文原句精确匹配",
       });
       if (choices.length >= 8) break;
     }
     if (choices.length >= 8) break;
   }
-  return { choices, ambiguous: ambiguous || choices.length > 1 };
+
+  // Fallback for read-only navigation on section headings, captions, and display formulas
+  if (choices.length === 0) {
+    for (const doc of sortedDocs) {
+      const structured = locateStructuredNavigationChoices(doc.content, text);
+      for (const m of structured) {
+        choices.push({
+          file: doc.file,
+          version: doc.version,
+          line: doc.content.slice(0, m.start).split("\n").length,
+          start: m.start,
+          originalLatex: m.originalLatex,
+          matchKind: m.matchKind,
+          confidence: m.confidence,
+          confidenceScore: m.confidenceScore,
+          reason: m.reason,
+        });
+        if (choices.length >= 8) break;
+      }
+      if (choices.length >= 8) break;
+    }
+  }
+
+  const finalAmbiguous = ambiguous || choices.length > 1;
+  if (finalAmbiguous) {
+    for (const c of choices) {
+      if (c.confidence === "high") c.confidence = "medium";
+      if (c.confidenceScore > 75) c.confidenceScore = 70;
+    }
+  }
+  const overallConfidence: LocalizationConfidence | "none" = !choices.length
+    ? "none"
+    : finalAmbiguous
+      ? "medium"
+      : choices[0].confidence;
+  return { choices, ambiguous: finalAmbiguous, confidence: overallConfidence };
 }
 
 function windowFor(doc: SuggestionSource, hit: SuggestionAnchor) {

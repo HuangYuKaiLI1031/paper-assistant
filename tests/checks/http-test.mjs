@@ -275,6 +275,37 @@ try {
     files: [{ name: "main.tex", base64: Buffer.from("Override").toString("base64") }],
   });
   log("upload_overwrite", { status: upl[0], content: read(paper, "main.tex") });
+  write(paper, "undo-sample.tex", simple("Original clause."));
+  const appliedUndoSample = await request("file/replace", {
+    path: "undo-sample.tex",
+    version: versionOf(read(paper, "undo-sample.tex")),
+    originalLatex: "Original clause.",
+    replacementLatex: "Broken \\MissingMacro clause.",
+    highlightChange: false,
+    autoGitCommit: false,
+  });
+  const revertedSample = await request("file/undo-batch", {
+    backupId: appliedUndoSample[1].backupId,
+  });
+  const restoredText = read(paper, "undo-sample.tex");
+  const appliedAgain = await request("file/replace", {
+    path: "undo-sample.tex",
+    version: versionOf(restoredText),
+    originalLatex: "Original clause.",
+    replacementLatex: "Second clause.",
+    highlightChange: false,
+    autoGitCommit: false,
+  });
+  write(paper, "undo-sample.tex", simple("External manual edit."));
+  const blockedUndo = await request("file/undo-batch", {
+    backupId: appliedAgain[1].backupId,
+  });
+  fs.unlinkSync(path.join(paper, "undo-sample.tex"));
+  log("undo_batch", {
+    applied: appliedUndoSample[0] === 200 && Boolean(appliedUndoSample[1].backupId),
+    reverted: revertedSample[0] === 200 && restoredText === simple("Original clause."),
+    conflictProtected: blockedUndo[0] === 409,
+  });
   const fail = await request("compile", { texFile: "absent.tex" });
   const sched = await api("scheduler/overview");
   log("failed_compile", {
@@ -581,6 +612,27 @@ try {
   );
   const table = async (data) => (await request("tools/generate-table", data))[0];
   const blanks = await request("tools/generate-table", { rawDataText: "Method\tA\tB\nA\t1\t2\nB\t2\t" });
+  write(another, "scores-a04.csv", "Method,AUC\nA,0.81\nB,0.92\n");
+  const genV1 = await request("tools/generate-table", { scope: "paper", fileRelPath: "scores-a04.csv" });
+  const statV1 = await api("tools/tabular-file-stat?scope=paper&path=scores-a04.csv");
+  write(another, "scores-a04.csv", "Method,AUC\nA,0.96\nB,0.92\n");
+  const statV2 = await api("tools/tabular-file-stat?scope=paper&path=scores-a04.csv");
+  const genV2 = await request("tools/generate-table", { scope: "paper", fileRelPath: "scores-a04.csv" });
+  fs.unlinkSync(path.join(another, "scores-a04.csv"));
+  const statRemoved = await api("tools/tabular-file-stat?scope=paper&path=scores-a04.csv");
+  log("table_file_binding_a04", {
+    v1Matched:
+      genV1[0] === 200 &&
+      Boolean(genV1[1].sourceFile?.version) &&
+      statV1.exists === true &&
+      statV1.version === genV1[1].sourceFile.version &&
+      genV1[1].bestSummary?.AUC?.winner === "B",
+    v2DetectedChange:
+      statV2.exists === true &&
+      statV2.version !== genV1[1].sourceFile.version &&
+      genV2[1].bestSummary?.AUC?.winner === "A",
+    removedDetected: statRemoved.exists === false,
+  });
   log(
     "table_source",
     blanks[0] === 200 &&
@@ -1023,6 +1075,117 @@ try {
         reloaded(switched),
     );
   }
+  {
+    const privDir = dir("review-privacy-a06");
+    write(
+      privDir,
+      "main.tex",
+      [
+        "\\documentclass{article}",
+        "\\includeonly{public}",
+        "\\begin{document}",
+        "% PRIVATE-COMMENT-MAIN",
+        "Main visible sentence. 98.5\\% accuracy.",
+        "\\include{public}",
+        "\\include{excluded}",
+        "\\end{document}",
+        "",
+      ].join("\n"),
+    );
+    write(privDir, "public.tex", "% PRIVATE-COMMENT-PUB\nPublic chapter sentence.\n");
+    write(privDir, "excluded.tex", "EXCLUDED-SECRET-CHAPTER.\n");
+    await activate(privDir);
+    const scopePreview = await api("ai/review-scope-preview?scopeMode=main&entryTex=main.tex");
+    for (const orcaSessionId of ["priv-conf", "priv-sess", "priv-iter"]) {
+      sessions.push({ kind: "chat", agent: "codex", orcaSessionId, state: "done" });
+    }
+
+    // 1. Confidential mode blocks automatic fallback to chunks when file receipt fails
+    replies.push('{"unavailable":true}');
+    const confStart = recorded.length;
+    const [confStatus] = await request("ai/full-review", {
+      sessionId: "priv-conf",
+      entryTex: "main.tex",
+      scopeMode: "main",
+      reviewMode: "auto",
+      confidentialMode: true,
+      forceFullContext: true,
+      requirement: "PRIVACY-CONF",
+    });
+    const confNoFallback = confStatus === 422 && recorded.length === confStart + 1;
+
+    // 2. Chunks path
+    const chunkStart = recorded.length;
+    const [chunkStatus] = await request("ai/full-review", {
+      sessionId: "priv-sess",
+      entryTex: "main.tex",
+      scopeMode: "main",
+      reviewMode: "chunks",
+      forceFullContext: true,
+      requirement: "PRIVACY-CHUNKS",
+    });
+    const chunkPayload = recorded
+      .slice(chunkStart)
+      .map((r) => r.prompt)
+      .join("\n");
+
+    // 3. Delta + Followup path after editing public.tex
+    write(
+      privDir,
+      "public.tex",
+      "% PRIVATE-COMMENT-PUB-2\nPublic chapter sentence. Updated public finding.\n",
+    );
+    const followStart = recorded.length;
+    const [followStatus] = await request("ai/review-followup", {
+      sessionId: "priv-sess",
+      entryTex: "main.tex",
+      scopeMode: "main",
+      question: "PRIVACY-FOLLOWUP",
+    });
+    const followPayload = recorded
+      .slice(followStart)
+      .map((r) => r.prompt)
+      .join("\n");
+
+    // 4. Item iterate path
+    const iterStart = recorded.length;
+    replies.push(
+      JSON.stringify({
+        authorReply: "ok",
+        issue: "clarity",
+        proposedLatex: "Main clearer visible sentence. 98.5\\% accuracy.",
+      }),
+    );
+    const [iterStatus] = await request("ai/review-item-iterate", {
+      sessionId: "priv-iter",
+      targetTexFile: "main.tex",
+      originalLatex: "Main visible sentence. 98.5\\% accuracy.",
+      currentProposedLatex: "Main visible sentence. 98.5\\% accuracy.",
+      currentIssue: "issue",
+      authorFeedback: "clarify",
+    });
+    const iterPayload = recorded
+      .slice(iterStart)
+      .map((r) => r.prompt)
+      .join("\n");
+
+    const combinedSent = [chunkPayload, followPayload, iterPayload].join("\n");
+    log("review_privacy_a06", {
+      previewFiles: scopePreview.files?.map((f) => f.file),
+      previewExcluded: scopePreview.excludedFiles,
+      previewUnverifiedWarned:
+        scopePreview.scopeVerified === false && scopePreview.verificationNote.includes(".fls"),
+      previewRedactedCount: scopePreview.redactedCommentCount,
+      confNoFallback,
+      allPathsSucceeded: chunkStatus === 200 && followStatus === 200 && iterStatus === 200,
+      noSecretsLeaked:
+        !combinedSent.includes("PRIVATE-COMMENT") &&
+        !combinedSent.includes("EXCLUDED-SECRET-CHAPTER") &&
+        !scopePreview.samplePreview.includes("PRIVATE-COMMENT") &&
+        !scopePreview.samplePreview.includes("EXCLUDED-SECRET-CHAPTER"),
+      escapedPercentKept: chunkPayload.includes("98.5\\%"),
+    });
+  }
   // A PDF selection can map to a late LaTeX reference. Cache hits and
   // unresolved source choices must cost zero Orca launches and sends.
   {
@@ -1128,10 +1291,28 @@ try {
     );
   const url1 = await launch(),
     url2 = await launch();
+  let batOk = true;
+  if (process.platform === "win32" && fs.existsSync("start-workbench.bat")) {
+    const batRaw = fs.readFileSync("start-workbench.bat");
+    const batAscii = batRaw.every((b) => b < 128);
+    const batStr = batRaw.toString("ascii");
+    const batCrlf = batStr.includes("\r\n") && !/(?<!\r)\n/.test(batStr);
+    const batPath = path.resolve("start-workbench.bat");
+    const batCmd = `""${batPath}" --no-open --dir "${cliPaper}" --port ${server.address().port}"`;
+    const batOut = await new Promise((resolve, reject) =>
+      original(
+        "cmd.exe",
+        ["/d", "/s", "/c", batCmd],
+        { windowsHide: true, windowsVerbatimArguments: true, timeout: 20000 },
+        (err, out, errOut) => (err ? reject(err) : resolve({ out: out.trim(), errOut: errOut.trim() })),
+      ),
+    );
+    batOk = batAscii && batCrlf && batOut.out === url1 && batOut.errOut === "";
+  }
   const openedId = new URL(url1).searchParams.get("workspace");
   const matches = (await api("workspaces")).workspaces.filter((w) => w.paperDir === cliPaper);
   log("launcher", {
-    reused: url1 === url2 && matches.length === 1 && openedId === matches[0]?.id,
+    reused: url1 === url2 && matches.length === 1 && openedId === matches[0]?.id && batOk,
     untouched: read(cliPaper, "main.tex") === "test",
   });
   const registry = path.join(dataRoot, "workspaces.json");

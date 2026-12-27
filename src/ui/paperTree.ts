@@ -72,7 +72,7 @@ export function scanTree(root: string, options: { explorer?: boolean } = {}) {
     for (const item of entries) {
       if (item.isSymbolicLink() || skipDirectories.has(item.name.toLowerCase())) continue;
       const child = rel ? rel + "/" + item.name : item.name;
-      if (/(?:^|\/)tmp\/backups$/i.test(child)) continue;
+      if (/(?:^|\/)tmp\/(?:backups|submission-bundles|revision-exports)$/i.test(child)) continue;
       if (item.isDirectory()) {
         folders.push(child);
         scan(child);
@@ -117,6 +117,24 @@ export function maskTex(source: string) {
   );
 }
 
+/** Strip unescaped % line comments and \begin{comment}...\end{comment} while preserving \% and verbatim blocks and keeping exact line numbers (1:1 \n count). */
+export function redactTexComments(source: string): { text: string; removedComments: number } {
+  let removedComments = 0;
+  const text = source.replace(
+    /\\(?:[%\\]|verb\*?([^\w\s]).*?\1|begin\{(verbatim\*?|lstlisting|minted)\}[\s\S]*?\\end\{\2\})|\\begin\{comment\}[\s\S]*?\\end\{comment\}|[ \t]*%[^\r\n]*/g,
+    (match) => {
+      if (match.startsWith("\\begin{comment}")) {
+        removedComments++;
+        return match.replace(/[^\r\n]/g, "");
+      }
+      if (match.startsWith("\\")) return match;
+      removedComments++;
+      return "";
+    },
+  );
+  return { text, removedComments };
+}
+
 export interface SourceSegment {
   file: string;
   firstLine: number;
@@ -127,14 +145,42 @@ export function dependencyGraph(
   entry: string,
   read = (abs: string) => readFileSync(abs, "utf8"),
   onSegment?: (segment: SourceSegment) => void,
-) {
+  options?: { respectIncludeOnly?: boolean },
+): { files: string[]; missing: string[]; excluded?: string[] } {
   const files: string[] = [],
     missing: string[] = [],
+    excluded: string[] = [],
     visited = new Set<string>();
   const base = path.posix.dirname(entry.replace(/\\/g, "/"));
+  const keyOf = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
+
+  let includeOnlyKeys: Set<string> | null = null;
+  if (options?.respectIncludeOnly) {
+    const entryAbs = resolveUnder(root, path.posix.normalize(entry.replace(/\\/g, "/")));
+    if (existsSync(entryAbs)) {
+      const maskedEntry = maskTex(read(entryAbs).replace(/\r\n?/g, "\n"));
+      let lastIncludeOnly: string | null = null;
+      for (const m of maskedEntry.matchAll(/\\includeonly\s*\{([^}]*)\}/g)) {
+        lastIncludeOnly = m[1];
+      }
+      if (lastIncludeOnly !== null) {
+        includeOnlyKeys = new Set<string>();
+        for (const rawItem of lastIncludeOnly.split(",")) {
+          const item = rawItem.trim();
+          if (!item) continue;
+          const ref = path.posix.extname(item) ? item : item + ".tex";
+          for (const dir of [base, "."]) {
+            const cand = path.posix.normalize(path.posix.join(dir, ref));
+            if (!cand.startsWith("../")) includeOnlyKeys.add(keyOf(cand));
+          }
+        }
+      }
+    }
+  }
+
   function visit(rel: string) {
     const canonical = path.posix.normalize(rel.replace(/\\/g, "/"));
-    const key = process.platform === "win32" ? canonical.toLowerCase() : canonical;
+    const key = keyOf(canonical);
     if (visited.has(key)) return;
     visited.add(key);
     const file = resolveUnder(root, canonical);
@@ -156,10 +202,11 @@ export function dependencyGraph(
     // A TeX control word ends before the next non-letter. In particular,
     // \includegraphics and \includeonly are not \include directives.
     for (const match of text.matchAll(
-      /\\(?:input|include|subfile)(?![a-zA-Z@])\s*(?:\{([^}]+)\}|([^\s%{}]+))|\\(?:sub)?import\s*\{([^}]+)\}\s*\{([^}]+)\}/g,
+      /\\(input|include|subfile)(?![a-zA-Z@])\s*(?:\{([^}]+)\}|([^\s%{}]+))|\\(?:sub)?import\s*\{([^}]+)\}\s*\{([^}]+)\}/g,
     )) {
       emit(match.index, match.index + match[0].length);
-      const name = (match[1] ?? match[2] ?? match[3] + match[4]).trim();
+      const kind = match[1] ?? "import";
+      const name = (match[2] ?? match[3] ?? match[4] + match[5]).trim();
       if (!name || /[\\#$]/.test(name) || path.isAbsolute(name)) {
         missing.push(name);
         continue;
@@ -171,12 +218,26 @@ export function dependencyGraph(
       }
       const candidates = [base, path.posix.dirname(canonical), "."].map((dir) => path.posix.join(dir, ref));
       const resolved = candidates.find((r) => !r.startsWith("../") && existsSync(resolveUnder(root, r)));
+      if (kind === "include" && includeOnlyKeys !== null) {
+        const targetRel = path.posix.normalize(resolved ?? path.posix.join(base, ref));
+        if (!includeOnlyKeys.has(keyOf(targetRel))) {
+          excluded.push(targetRel);
+          continue;
+        }
+      }
       if (resolved) visit(resolved);
       else missing.push(name);
     }
     emit(text.length);
   }
   visit(entry);
+  if (options?.respectIncludeOnly) {
+    return {
+      files,
+      missing: [...new Set(missing)],
+      excluded: [...new Set(excluded)],
+    };
+  }
   return { files, missing: [...new Set(missing)] };
 }
 

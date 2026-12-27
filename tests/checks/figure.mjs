@@ -544,4 +544,98 @@ await check("FIG19", "手绘图依赖同名图片时只可另存，发布前丢�
   assert.equal(read(paper, "linked.ai"), "master");
   linkedFiles = [];
 });
+await check(
+  "FIG20",
+  "默认仅统一字体保色，显式换色时保持双曲线异色、柱与图例同色、色标不变并计入描边",
+  async () => {
+    const bridgeCode = fs.readFileSync("./dist/tools/illustratorBridge.js", "utf8");
+    const from = bridgeCode.indexOf("export async function harmonizeIllustratorAcademicStyle(");
+    const to = bridgeCode.indexOf("export async function exportIllustratorFigureForLatex(", from);
+    assert.ok(from > 0 && to > from);
+    const harmonizeCode =
+      bridgeCode.slice(from, to).replace(/^export /, "") + "\nharmonizeIllustratorAcademicStyle";
+    const makeItems = () => [
+      {
+        name: "Series A",
+        strokeColor: "#0066BB",
+        filled: false,
+        stroked: true,
+        closed: false,
+        width: 32,
+        height: 18,
+      },
+      {
+        name: "Series B",
+        strokeColor: "#DD7700",
+        filled: false,
+        stroked: true,
+        closed: false,
+        width: 32,
+        height: 18,
+      },
+      {
+        name: "Series A bar",
+        fillColor: "#0066BB",
+        strokeColor: "#0066BB",
+        filled: true,
+        stroked: true,
+        closed: true,
+        width: 32,
+        height: 18,
+      },
+      {
+        name: "Series A legend",
+        fillColor: "#0066BB",
+        strokeColor: "#0066BB",
+        filled: true,
+        stroked: true,
+        closed: true,
+        width: 32,
+        height: 18,
+      },
+      {
+        name: "Heatmap colorbar",
+        fillColor: { typename: "GradientColor" },
+        filled: true,
+        stroked: false,
+        closed: true,
+        width: 16,
+        height: 80,
+      },
+    ];
+    const runHarmonize = async (params) => {
+      const paths = makeItems();
+      const fn = runInNewContext(
+        harmonizeCode,
+        {
+          ACADEMIC_COLOR_PALETTES: real.ACADEMIC_COLOR_PALETTES,
+          executeIllustratorExtendScript: async (jsx) =>
+            runInNewContext("(function(){" + jsx + "\n})()", {
+              PA: { doc: () => ({ textFrames: [], pathItems: paths }), findFont: () => null, hex: (v) => v },
+            }),
+          inspectIllustratorActiveDocument: async () => ({}),
+          exportActiveArtboardPreviewPng: async () => ({ pngPath: "synthetic" }),
+        },
+        { timeout: 2000 },
+      );
+      const out = await fn(params);
+      return { paths, out };
+    };
+    const def = await runHarmonize({});
+    assert.equal(def.out.recoloredShapeCount, 0);
+    assert.equal(def.paths[0].strokeColor, "#0066BB");
+    assert.equal(def.paths[1].strokeColor, "#DD7700");
+    assert.equal(def.paths[2].fillColor, def.paths[3].fillColor);
+    assert.equal(def.paths[4].fillColor.typename, "GradientColor");
+
+    for (const paletteId of ["okabe-ito", "ieee-classic", "nature-slate"]) {
+      const res = await runHarmonize({ paletteId });
+      assert.notEqual(res.paths[0].strokeColor, res.paths[1].strokeColor);
+      assert.equal(res.paths[2].fillColor, res.paths[3].fillColor);
+      assert.equal(res.paths[4].fillColor.typename, "GradientColor");
+      assert.equal(res.out.recoloredShapeCount, 4);
+      assert.equal(res.out.preservedShapeCount, 1);
+    }
+  },
+);
 save("figure-results");

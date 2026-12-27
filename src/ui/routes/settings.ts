@@ -5,6 +5,7 @@ import { readRequestBody, sendJson } from "../httpBoundary.js";
 import path from "node:path";
 import { listAgentModels, listInstalledAgents, resetRoleSessionPool } from "../orcaAgent.js";
 import {
+  evaluateVenueSubmissionRules,
   getJournalById,
   listJournalsCatalog,
   loadGlobalSettings,
@@ -13,6 +14,8 @@ import {
   PLUGIN_CONFIG_DIR,
   PLUGIN_ROOT_DIR,
   PLUGIN_TEMPLATES_DIR,
+  type SubmissionArticleType,
+  type SubmissionStage,
   TASK_ROLE_METAS,
   TaskRoleId,
   TaskRoleModelSpec,
@@ -96,6 +99,8 @@ export async function settingsRoute({ req, res, url, active }: RouteContext) {
         mainTexFile: body.mainTexFile !== undefined ? String(body.mainTexFile) : undefined,
         targetJournalId: body.targetJournalId !== undefined ? String(body.targetJournalId) : undefined,
         activeTemplateId: body.activeTemplateId !== undefined ? String(body.activeTemplateId) : undefined,
+        submissionStage: body.submissionStage as SubmissionStage | undefined,
+        submissionArticleType: body.submissionArticleType as SubmissionArticleType | undefined,
         domainTopic: body.domainTopic !== undefined ? String(body.domainTopic) : undefined,
         domainJournalIds: body.domainJournalIds as string[] | undefined,
         domainCollectLimit: body.domainCollectLimit as number | undefined,
@@ -138,12 +143,35 @@ export async function settingsRoute({ req, res, url, active }: RouteContext) {
       publisher: body.publisher ? String(body.publisher) : undefined,
       category: body.category === "conference" ? "conference" : "journal",
       issn: body.issn ? String(body.issn) : undefined,
+      edition: body.edition ? String(body.edition) : undefined,
       columns: Number(body.columns) === 1 ? 1 : 2,
+      maxPages: typeof body.maxPages === "number" && body.maxPages > 0 ? body.maxPages : undefined,
+      abstractMaxWords:
+        typeof body.abstractMaxWords === "number" && body.abstractMaxWords > 0
+          ? body.abstractMaxWords
+          : undefined,
+      officialSourceUrl: body.officialSourceUrl ? String(body.officialSourceUrl) : undefined,
       texClass: body.texClass ? String(body.texClass) : "article",
       texClassOptions: body.texClassOptions ? String(body.texClassOptions) : undefined,
       bibStyle: body.bibStyle ? String(body.bibStyle) : "unsrt",
     });
     sendJson(res, 200, { ok: true, journal: created, journals: listJournalsCatalog() });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/config/venue-check") {
+    const body = await readRequestBody(req);
+    const evaluation = evaluateVenueSubmissionRules({
+      journal: String(body.journalId ?? ""),
+      stage: body.stage as SubmissionStage | undefined,
+      articleType: body.articleType as SubmissionArticleType | undefined,
+      pageCount: typeof body.pageCount === "number" ? body.pageCount : undefined,
+      totalPages: typeof body.totalPages === "number" ? body.totalPages : undefined,
+      mainTextPages: typeof body.mainTextPages === "number" ? body.mainTextPages : undefined,
+      referencePages: typeof body.referencePages === "number" ? body.referencePages : undefined,
+      abstractWords: typeof body.abstractWords === "number" ? body.abstractWords : undefined,
+    });
+    sendJson(res, 200, { ok: true, evaluation });
     return;
   }
 

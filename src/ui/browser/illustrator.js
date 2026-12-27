@@ -20,12 +20,19 @@ async function finishFigure(plan, writeTarget = "") {
       ? "高级 JSX 可以访问文件和其他文档，副本无法限制脚本权限。请仅运行逐行审阅并信任的脚本。"
       : "确认后仅对临时副本操作，原图不会被替换。",
   ].join("\n");
+  const panes = [];
+  if (Array.isArray(plan.affectedObjects) && plan.affectedObjects.length) {
+    panes.push(["受影响对象清单", plan.affectedObjects.join("\n")]);
+  }
+  if (plan.jsxCode) {
+    panes.push(["将执行以下代码", plan.jsxCode]);
+  }
   if (
     !(await reviewDialog({
-      title: "核对图稿与操作",
+      title: plan.recolorRequested ? "确认全局换色与受影响对象" : "核对图稿与操作",
       note,
-      panes: plan.jsxCode ? [["将执行以下代码", plan.jsxCode]] : [],
-      accept: "在副本上预览",
+      panes,
+      accept: plan.recolorRequested ? "确认换色并在副本预览" : "在副本上预览",
     }))
   ) {
     await runFigureStep("discard", plan.planId);
@@ -243,15 +250,24 @@ $("ilCreateDocBtn").onclick = async () => {
 
 $("ilHarmonizeBtn").onclick = async () => {
   const btn = $("ilHarmonizeBtn");
+  const origLabel = btn.textContent;
   btn.disabled = true;
   btn.textContent = "正在统一...";
   try {
+    const rawLocks = ($("ilLockedSeriesInput")?.value || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const lockedColors = rawLocks.filter((s) => /^#[0-9a-fA-F]{3,6}$/.test(s));
+    const lockedSeriesNames = rawLocks.filter((s) => !/^#[0-9a-fA-F]{3,6}$/.test(s));
     const res = await fetch("/api/illustrator/harmonize", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         fontFamily: $("ilFontSelect").value,
         paletteId: $("ilPaletteSelect").value,
+        ...(lockedColors.length ? { lockedColors } : {}),
+        ...(lockedSeriesNames.length ? { lockedSeriesNames } : {}),
       }),
     });
     const data = await res.json();
@@ -261,7 +277,7 @@ $("ilHarmonizeBtn").onclick = async () => {
     showToast("样式统一失败：" + String(err), "err");
   } finally {
     btn.disabled = false;
-    btn.textContent = "应用统一规范";
+    btn.textContent = origLabel;
   }
 };
 
@@ -383,3 +399,169 @@ $("ilExportLatexBtn").onclick = async () => {
     btn.textContent = origLabel;
   }
 };
+
+async function runCompiledPdfFigureQualityCheck() {
+  const btn = $("ilPdfFigCheckBtn");
+  const box = $("ilPdfFigCheckBox");
+  if (!btn || !box) return;
+  btn.disabled = true;
+  box.innerHTML = renderSkeletonBlock("正在实测成稿 PDF 放置尺寸、有效分辨率、字体与图例标签...");
+  try {
+    const res = await fetch("/api/tools/pdf-figure-check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...(state.activePdf ? { pdfRelPath: state.activePdf } : {}),
+      }),
+    });
+    const rep = await res.json();
+    if (!res.ok || !rep.ok) throw Error(rep.error || "成稿图形检查失败");
+
+    const blocks = [];
+    if (rep.overallStatus === "unchecked") {
+      blocks.push(
+        '<div style="color:var(--warn);font-weight:700;">⚠ 未检查（缺少分析工具 ' +
+          escapeHtml((rep.missingTools || []).join("、")) +
+          "）：未在缺少 Poppler 工具时判为通过。</div>",
+      );
+    } else {
+      const stCol =
+        rep.overallStatus === "pass"
+          ? "var(--ok)"
+          : rep.overallStatus === "pending_confirmation"
+            ? "var(--accent)"
+            : "var(--warn)";
+      const stLabel =
+        rep.overallStatus === "pass"
+          ? "✓ 已确认图形与内嵌字体均符合规范"
+          : rep.overallStatus === "pending_confirmation"
+            ? "● 已完成测量，请确认下方位图的图种以套用对应 PPI 标准"
+            : "⚠ 检测到低有效分辨率或字体/图例待改进项";
+      blocks.push(
+        '<div style="font-weight:700;color:' +
+          stCol +
+          ';">' +
+          stLabel +
+          " (<code>" +
+          escapeHtml(rep.pdfRelPath) +
+          "</code>)</div>",
+      );
+    }
+
+    if (rep.fontCheckStatus === "checked") {
+      const fs = rep.fontsSummary || {};
+      blocks.push(
+        '<div style="padding:5px 8px;border-radius:6px;background:var(--bg-elev);">' +
+          "<b>PDF 字体检查</b>：共 " +
+          (fs.totalFonts || 0) +
+          " 种字体 · " +
+          (fs.embeddedAll
+            ? '<span style="color:var(--ok);">✓ 全部已嵌入</span>'
+            : '<span style="color:var(--err);">未嵌入: ' +
+              escapeHtml((fs.unembeddedFonts || []).join(", ")) +
+              "</span>") +
+          (fs.type3Fonts?.length
+            ? ' · <span style="color:var(--warn);">含 Type 3 位图字体: ' +
+              escapeHtml(fs.type3Fonts.join(", ")) +
+              "</span>"
+            : "") +
+          "</div>",
+      );
+    }
+
+    for (const r of rep.rasterPlacements || []) {
+      const borderCol =
+        r.status === "pass" ? "var(--ok)" : r.status === "low_ppi" ? "var(--err)" : "var(--accent)";
+      blocks.push(
+        '<div style="padding:6px 8px;border-radius:6px;background:var(--bg-elev);border-left:3px solid ' +
+          borderCol +
+          ';display:flex;flex-direction:column;gap:4px;">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">' +
+          "<span><b>第 " +
+          r.page +
+          " 页" +
+          (r.panelId ? " · 图 " + escapeHtml(r.panelId) : "") +
+          "</b> " +
+          (r.matchedFigurePath ? "<code>" + escapeHtml(r.matchedFigurePath) + "</code>" : "") +
+          " · " +
+          r.pixelWidth +
+          "×" +
+          r.pixelHeight +
+          " px · 宽 " +
+          r.placedWidthMm +
+          " mm · <b>" +
+          r.effectivePpi +
+          " ppi</b></span>" +
+          '<select data-fig-kind-key="' +
+          escapeHtml(r.figureKey) +
+          '" style="font-size:11px;padding:2px 5px;">' +
+          [
+            ["unconfirmed", "待确认图种..."],
+            ["photo", "实拍/影像 (≥300 ppi)"],
+            ["combo", "图文混合 (≥500 ppi)"],
+            ["line_art", "纯线条位图 (≥1000 ppi)"],
+          ]
+            .map(
+              ([val, txt]) =>
+                '<option value="' +
+                val +
+                '"' +
+                (r.figureKind === val ? " selected" : "") +
+                ">" +
+                txt +
+                "</option>",
+            )
+            .join("") +
+          "</select></div>" +
+          '<div style="color:var(--text-2);">' +
+          escapeHtml(r.message) +
+          "</div></div>",
+      );
+    }
+
+    if (rep.rasterCheckStatus === "checked" && !(rep.rasterPlacements || []).length) {
+      blocks.push('<div style="color:var(--ok);">✓ 成稿 PDF 未嵌入任何栅格位图（全部为纯矢量图形）。</div>');
+    }
+
+    for (const iss of rep.labelAndLegendIssues || []) {
+      blocks.push(
+        '<div style="color:' +
+          (iss.severity === "warn" ? "var(--warn)" : "var(--muted)") +
+          ';">• ' +
+          escapeHtml(iss.message) +
+          "</div>",
+      );
+    }
+
+    box.innerHTML = blocks.join("");
+    box.querySelectorAll("select[data-fig-kind-key]").forEach((sel) => {
+      sel.onchange = async () => {
+        sel.disabled = true;
+        try {
+          const sRes = await fetch("/api/tools/pdf-figure-kind-save", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              figureKey: sel.dataset.figKindKey,
+              figureKind: sel.value,
+            }),
+          });
+          const sData = await sRes.json();
+          if (!sRes.ok || !sData.ok) throw Error(sData.error || "保存图种失败");
+          await runCompiledPdfFigureQualityCheck();
+        } catch (err) {
+          sel.disabled = false;
+          showToast(String(err), "err");
+        }
+      };
+    });
+  } catch (err) {
+    box.innerHTML = '<div style="color:var(--err);">' + escapeHtml(String(err)) + "</div>";
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+if ($("ilPdfFigCheckBtn")) {
+  $("ilPdfFigCheckBtn").onclick = () => void runCompiledPdfFigureQualityCheck();
+}

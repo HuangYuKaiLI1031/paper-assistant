@@ -1584,6 +1584,7 @@ export async function generateFullPaperReview(
     texDocuments: ReviewDoc[];
     missing?: string[];
     reviewMode?: "auto" | "file" | "chunks";
+    confidentialMode?: boolean;
     onSession?: (id: string, agent: string) => void;
   },
 ): Promise<FullPaperReviewResponse> {
@@ -1641,6 +1642,11 @@ export async function generateFullPaperReview(
         if (!coverage.length) {
           if (params.reviewMode === "file")
             throw new AppError(422, "未能核验 Agent 的文件读取回执，请检查读取权限或选择源码分块。");
+          if (params.confidentialMode)
+            throw new AppError(
+              422,
+              "保密模式已关闭自动分块重发：未能核验本地快照读取回执，未向会话直接发送正文源码。",
+            );
           verifyReviewedFiles(params.paperDir, params.texDocuments);
           update.usage.fallback = true;
         }

@@ -42,6 +42,14 @@
     <div class="divider"></div>
 
     <div class="spacer"></div>
+    <div class="seg-group" id="workspaceModeSeg" role="group" aria-label="按任务切换工作区模式" title="按任务切换专注工作区模式（保留光标、滚动、草稿与选区）">
+      <button type="button" id="wsModeWritingBtn" data-wsmode="writing" title="写作模式：收起左右侧栏，宽屏对照源码与 PDF">写作</button>
+      <button type="button" id="wsModeFigureBtn" data-wsmode="figure" title="图表模式：展开插图预览与绘图修改助手">图表</button>
+      <button type="button" id="wsModeReviewBtn" data-wsmode="review" title="审阅模式：对照源码、PDF R1 标记与审阅队列">审阅</button>
+      <button type="button" id="wsModeSubBtn" data-wsmode="submission" title="投稿与返修模式：保留目录、源码与成稿预览便于合规核查">投稿</button>
+      <button type="button" id="wsModeFullBtn" data-wsmode="full" title="恢复完整四栏高级布局">四栏</button>
+    </div>
+    <button type="button" id="cmdPaletteBtn" data-icon="search" title="命令搜索与最近任务 (Ctrl+K)" aria-label="命令搜索"><span>命令</span></button>
     <div class="seg-group" id="wideLayoutTools" title="自由开关、互换或开启双窗口对比">
       <button id="toggleSidebarBtn" class="toggle-on" data-icon="sidebar" title="切换文件目录" aria-label="目录"><span>目录</span></button>
       <button id="toggleEditorBtn" class="toggle-on" data-icon="code" title="切换源码面板" aria-label="源码"><span>源码</span></button>
@@ -126,14 +134,37 @@
         <button id="swapFromEditorBtn" class="mini-btn ghost" title="左右互换源码与预览" data-icon="swap" aria-label="左右互换源码与预览"></button>
         <button id="hideEditorBtn" class="mini-btn ghost" title="收起源码面板" data-icon="close" aria-label="收起源码面板"></button>
       </div>
+      <div id="writingQuickBar" class="writing-quick-bar" hidden>
+        <button type="button" id="wqOutlineBtn" class="mini-btn ghost" title="打开反向提纲与摘要-证据贡献对照 (B03)">反向提纲</button>
+        <button type="button" id="wqNotationBtn" class="mini-btn ghost" title="检查当前未保存草稿的缩写与数学符号作用域 (B05)">术语/符号</button>
+        <button type="button" id="wqEvidenceBtn" class="mini-btn ghost" title="核对每句引文对应的参考库原文页/表与撤稿更正提醒 (B11)">引用证据</button>
+        <button type="button" id="wqTableBtn" class="mini-btn ghost" title="打开数据字典与可刷新三线表/数据变更追踪 (B06/B07)">数据/三线表</button>
+        <span class="wq-sep" aria-hidden="true"></span>
+        <button type="button" id="wqAiPolishBtn" class="mini-btn ghost" data-icon="spark" title="调用写作 Agent 润色当前选中段落或当前小节（附带目标期刊风格指南）">AI 润色选区</button>
+        <button type="button" id="wqAiLogicBtn" class="mini-btn ghost" data-icon="review" title="调用 Agent 检查当前稿件摘要、贡献与论证衔接逻辑">AI 查逻辑</button>
+        <div class="spacer"></div>
+        <span id="wqWordCountPill" class="wq-wc-pill" title="当前编辑器实时字词数">0 词</span>
+      </div>
+      <div id="emptyProjectGuide" class="empty-project-guide" hidden>
+        <div class="epg-text">
+          <strong>快速开始第一篇论文</strong>
+          <span>没有启动 Orca 也可直接离线编写、制表和编译预览。可在当前空目录初始化示例，或打开已有项目：</span>
+        </div>
+        <div class="epg-actions">
+          <button type="button" id="starterEnBtn" class="mini-btn primary">📄 创建英文示例</button>
+          <button type="button" id="starterZhBtn" class="mini-btn primary">🀄 创建中文示例 (XeLaTeX)</button>
+          <button type="button" id="starterOpenWsBtn" class="mini-btn">打开已有论文</button>
+          <button type="button" id="starterEnvBtn" class="mini-btn ghost">环境自检</button>
+        </div>
+      </div>
       <div class="editor-wrap">
         <div id="lineGutter" class="line-gutter" aria-hidden="true"><div>1</div></div>
         <div id="editorMirror" class="editor-mirror" aria-hidden="true"></div>
-        <textarea id="editor" aria-label="源文件编辑器" spellcheck="false" placeholder="从左侧选择 .tex、.md 或关联代码文件开始编辑..."></textarea>
+        <textarea id="editor" aria-label="源文件编辑器" title="源文件编辑器（Tab / Shift+Tab 缩进与反缩进选区；Esc 后按 Tab / Shift+Tab 移出焦点，F6 切换至编译按钮）" spellcheck="false" placeholder="从左侧选择 .tex、.md 或关联代码文件开始编辑..."></textarea>
       </div>
       <div id="logDrawer" class="log-drawer">
         <div id="logDrawerBar" class="log-drawer-bar" title="点击展开或收起编译输出日志">
-          <span id="logSummaryText" data-icon="terminal">编译控制台</span>
+          <span id="logSummaryText" role="status" aria-live="polite" data-icon="terminal">编译控制台</span>
           <span id="logToggleArrow">▴</span>
         </div>
         <div id="logs" class="logs">
@@ -153,9 +184,18 @@
         <div class="spacer"></div>
         <div id="pdfSelectionModes" role="group" aria-label="PDF 选择方式" class="pdf-selection-modes">
           <button id="pdfFreeMode" type="button" aria-pressed="false" title="拖动选择文字，双击选词，三击选段">自由<span>选择</span></button>
-          <button id="pdfSentenceMode" type="button" aria-pressed="true" title="悬停预览，单击选句，拖动或 Shift 点击连续选择，Ctrl 点击分开批注">智能<span>选句</span></button>
+          <button id="pdfSentenceMode" type="button" aria-pressed="true" title="悬停预览，单击选句，拖动或 Shift 点击连续选择，Ctrl 点击快速添加黄标修改">智能<span>选句</span></button>
         </div>
+        <button id="togglePdfReviewMarksBtn" type="button" class="mini-btn ghost toggle-on" data-icon="eye" aria-pressed="true" title="在 PDF 上显示或隐藏全文审阅的 Agent 修改建议标记（R1、R2…），点击序号可直接弹出修改建议">Agent建议</button>
         <button id="hidePreviewBtn" class="mini-btn ghost" title="收起预览面板" data-icon="close" aria-label="收起预览面板"></button>
+      </div>
+      <div id="pdfStaleBanner" class="stale-pdf-banner" role="status" aria-live="polite" hidden>
+        <span id="pdfStaleText">⚠ 当前预览为旧版 PDF（最新修改编译失败）</span>
+        <div class="stale-pdf-actions">
+          <button type="button" id="pdfStaleErrorBtn" class="mini-btn">查看首个错误</button>
+          <button type="button" id="pdfStaleUndoBtn" class="mini-btn danger" hidden>撤销本批</button>
+          <button type="button" id="pdfStaleRetryBtn" class="mini-btn primary">重试编译</button>
+        </div>
       </div>
       <div id="pdfInteractiveView" class="interactive-pdf-viewer"></div>
       <iframe id="pdfFrame" class="pdf-frame" title="PDF Preview"></iframe>
@@ -175,6 +215,11 @@
       </div>
       <div class="preview-tools">
         <select id="pdfSelect" title="选择预览 PDF" style="max-width:165px;"></select>
+        <select id="pdfColumnModeSelect" title="PDF 分栏阅读顺序（稀疏双栏/跨栏混排可手动切换）" style="max-width:86px;">
+          <option value="auto">自动分栏</option>
+          <option value="two_column">双栏优先</option>
+          <option value="single">单栏顺序</option>
+        </select>
         <select id="imgSelect" style="max-width:185px;display:none;" title="快速切换论文中的插图"></select>
         <div class="seg-group" id="pdfZoomGroup">
           <button id="pdfZoomOutBtn" title="缩小 (Ctrl+滚轮)">-</button>
@@ -211,16 +256,27 @@
       <div id="cmpMdPreview" class="md-view"></div>
     </section>
 
-    <!-- Collapsible & Elastic Multi-Agent AI Assistant Pane -->
+    <!-- Collapsible, Dockable & Freely Draggable/Resizable Multi-Agent AI Assistant Pane -->
     <section id="aiPane" class="ai-pane">
-      <div class="pane-bar">
+      <div class="ai-resize-handle" data-dir="n" aria-hidden="true"></div>
+      <div class="ai-resize-handle" data-dir="s" aria-hidden="true"></div>
+      <div class="ai-resize-handle" data-dir="e" aria-hidden="true"></div>
+      <div class="ai-resize-handle" data-dir="w" aria-hidden="true"></div>
+      <div class="ai-resize-handle" data-dir="ne" aria-hidden="true"></div>
+      <div class="ai-resize-handle" data-dir="nw" aria-hidden="true"></div>
+      <div class="ai-resize-handle" data-dir="se" aria-hidden="true"></div>
+      <div class="ai-resize-handle" data-dir="sw" aria-hidden="true"></div>
+      <div class="pane-bar" id="aiPaneHeader">
         <div class="seg-group">
           <button id="aiTabChat" class="active" type="button" data-icon="chat">对话</button>
           <button id="aiTabReview" type="button" data-icon="review">审阅</button>
           <button id="aiTabIllustrator" type="button" title="Adobe Illustrator 2026 科研矢量绘图与改图联动" data-icon="pen">插图</button>
+          <button id="aiTabSubmission" type="button" title="投稿合规核查、匿名交付包、投稿材料清单与返修三件套" data-icon="target">投稿</button>
         </div>
         <span id="aiStateBadge"><span class="state-dot"></span>空闲</span>
         <div class="spacer"></div>
+        <button id="maxAiFloatBtn" type="button" class="mini-btn ghost" data-icon="fit" title="放大至宽屏审阅尺寸 / 还原窗口大小（也可双击标题栏）" aria-label="放大或还原浮动助手窗口" hidden></button>
+        <button id="floatAiBtn" type="button" class="mini-btn ghost" data-icon="expand" aria-pressed="false" title="切换为可自由移动和放大缩放的浮动弹窗（默认停靠右侧栏）"><span>浮动窗</span></button>
         <button id="refreshAgentsBtn" class="mini-btn ghost" title="刷新 Agent 与 Orca 会话列表" data-icon="refresh" aria-label="刷新 Agent 与 Orca 会话列表"></button>
         <button id="hideAiBtn" class="mini-btn ghost" title="收起 AI 窗口" data-icon="close" aria-label="收起 AI 窗口"></button>
       </div>
@@ -272,77 +328,124 @@
 
       <!-- Mode 2: Editorial Full-Paper Review -->
       <div id="aiFullReviewPanel" class="fr-panel">
-        <div class="fr-composer">
+        <div id="frComposer" class="fr-composer">
           <div class="fr-target">
             <span data-icon="target">目标期刊</span>
             <strong id="frTargetName" aria-live="polite">通用审阅</strong>
-            <button type="button" id="frTargetBtn" class="link-btn" aria-label="设置审阅目标期刊">设置期刊</button>
+            <div class="fr-target-actions">
+              <button type="button" id="frTargetBtn" class="link-btn" aria-label="设置审阅目标期刊">设置期刊</button>
+              <button type="button" id="frComposerToggleBtn" class="mini-btn ghost fr-collapse-btn" aria-expanded="true" aria-controls="frComposerBody" title="折叠或展开上方审阅发起配置，把屏幕空间留给下方审阅意见">收起配置 ▴</button>
+            </div>
           </div>
           <div id="frTargetNotice" role="status" hidden></div>
-          <div id="inlineRoleReview" class="inline-role-bar" title="随时切换全文审阅与批注改写使用的 Agent、模型与思考强度"></div>
-          <div class="fr-presets">
-            <button type="button" class="chip-btn fr-preset" data-req="全面检查并润色学术英语地道性，消除口语化表达与语法瑕疵，保留所有公式和引用。">学术润色</button>
-            <button type="button" class="chip-btn fr-preset" data-req="从审稿人的角度检查贡献表述、读者所需的背景、论证严谨度与方法清晰度，给出具体改写建议。">论证逻辑</button>
-            <button type="button" class="chip-btn fr-preset" data-req="精简全文冗长句式，消除重复啰嗦的表述，使行文紧凑有力。">精简篇幅</button>
-            <button type="button" class="chip-btn fr-preset" data-req="检查摘要、引言与结论的前后呼应以及数学符号与正文描述的一致性。">前后一致</button>
-          </div>
-          <textarea id="frPromptInput" class="fr-prompt-ta" placeholder="输入全文审阅提示词要求...">检查学术表达、段落衔接和论证严谨性，给出可直接替换的逐句修改建议。</textarea>
-          <div class="fr-actions">
-            <select id="frScopeSelect" title="选择审阅文件范围" aria-label="审阅范围">
-              <option value="main" selected>主稿及引用章节</option>
-              <option value="all">全部 TeX 文件</option>
-            </select>
-            <select id="frReviewMode" aria-label="审阅方式" title="智能审阅优先读取临时稿件，无法核验读取回执时自动改用源码分块。同一会话后续只补充改动。">
-              <option value="auto">智能审阅</option>
-              <option value="file">仅读文件</option>
-              <option value="chunks">源码分块</option>
-            </select>
-            <button type="button" id="frStartBtn" class="primary">开始全文审阅</button>
-            <div class="fr-options">
-              <label title="勾选后使用当前聊天会话，默认使用独立审阅会话">
-                <input type="checkbox" id="frInheritSessCheck" />
-                复用当前会话
-              </label>
-              <label title="默认只补充改动。若模型遗漏了前文，可在下一次审阅、追问或迭代时重新发送所选范围内的全部正文。仅生效一次。">
-                <input type="checkbox" id="frForceFullCheck" autocomplete="off" />
-                下次重发全文
-              </label>
+          <div id="frComposerBody" class="fr-composer-body">
+            <div id="inlineRoleReview" class="inline-role-bar" title="随时切换全文审阅与批注改写使用的 Agent、模型与思考强度"></div>
+            <div class="fr-presets">
+              <button type="button" class="chip-btn fr-preset" data-req="全面检查并润色学术英语地道性，消除口语化表达与语法瑕疵，保留所有公式和引用。">学术润色</button>
+              <button type="button" class="chip-btn fr-preset" data-req="从审稿人的角度检查贡献表述、读者所需的背景、论证严谨度与方法清晰度，给出具体改写建议。">论证逻辑</button>
+              <button type="button" class="chip-btn fr-preset" data-req="精简全文冗长句式，消除重复啰嗦的表述，使行文紧凑有力。">精简篇幅</button>
+              <button type="button" class="chip-btn fr-preset" data-req="检查摘要、引言与结论的前后呼应以及数学符号与正文描述的一致性。">前后一致</button>
+            </div>
+            <textarea id="frPromptInput" class="fr-prompt-ta" placeholder="输入全文审阅提示词要求...">检查学术表达、段落衔接和论证严谨性，给出可直接替换的逐句修改建议。</textarea>
+            <div class="fr-actions">
+              <select id="frScopeSelect" title="选择审阅文件范围" aria-label="审阅范围">
+                <option value="main" selected>主稿及引用章节</option>
+                <option value="all">全部 TeX 文件</option>
+              </select>
+              <select id="frReviewMode" aria-label="审阅方式" title="智能审阅优先读取临时稿件，无法核验读取回执时自动改用源码分块。同一会话后续只补充改动。">
+                <option value="auto">智能审阅</option>
+                <option value="file">仅读文件</option>
+                <option value="chunks">源码分块</option>
+              </select>
+              <button type="button" id="frStartBtn" class="primary">开始全文审阅</button>
+              <div class="fr-options">
+                <label title="勾选后使用当前聊天会话，默认使用独立审阅会话">
+                  <input type="checkbox" id="frInheritSessCheck" />
+                  复用当前会话
+                </label>
+                <label title="默认只补充改动。若模型遗漏了前文，可在下一次审阅、追问或迭代时重新发送所选范围内的全部正文。仅生效一次。">
+                  <input type="checkbox" id="frForceFullCheck" autocomplete="off" />
+                  下次重发全文
+                </label>
+                <label title="开启保密模式后，当本地快照读取回执无法核验时禁止自动退回源码分块重发">
+                  <input type="checkbox" id="frConfidentialCheck" />
+                  保密模式
+                </label>
+              </div>
+            </div>
+            <div id="frScopePreviewBar" class="fr-scope-bar" role="status" aria-live="polite" hidden>
+              <span id="frScopePreviewText">正在解析发送范围...</span>
+              <button type="button" id="frInspectScopeBtn" class="link-btn">查看发送清单</button>
             </div>
           </div>
         </div>
 
         <div id="frToolbar" class="fr-toolbar" style="display:none;">
-          <span id="frStatsText" style="font-weight:600;color:var(--text-2);">待审 0 项</span>
-          <div style="display:flex;gap:5px;">
+          <div class="fr-toolbar-stats">
+            <span id="frStatsText" style="font-weight:700;color:var(--text);">待审 0 项</span>
+            <span class="fr-color-legend" title="蓝色 R1 为 Agent 审阅建议，黄色荧光高亮为真人修改意见">
+              <i class="lg-agent"></i>Agent建议
+              <i class="lg-human"></i>真人修改
+            </span>
+          </div>
+          <div class="fr-toolbar-btns">
+            <button type="button" id="frTogglePdfMarksBtn" class="mini-btn ghost toggle-on" title="开启或关闭 PDF 页面上的 R1、R2 等 Agent 建议标记">PDF标记: 开</button>
             <button type="button" id="frSelectAllBtn" class="mini-btn">全部同意</button>
             <button type="button" id="frSelectNoneBtn" class="mini-btn ghost">重置选择</button>
           </div>
         </div>
+        <div id="frFilterBar" class="fr-filter-bar" style="display:none;">
+          <select id="frFilterRisk" title="按科研事实风险筛选审阅队列">
+            <option value="all">全部风险</option>
+            <option value="risk">⚠ 事实敏感变更</option>
+            <option value="safe">✓ 纯表达润色</option>
+          </select>
+          <select id="frFilterFile" title="按章节或目标文件筛选">
+            <option value="all">全部章节</option>
+          </select>
+          <select id="frFilterReason" title="按审阅理由或类别筛选">
+            <option value="all">全部理由</option>
+          </select>
+          <input type="search" id="frFilterKeyword" placeholder="搜索理由或原文..." title="按关键词筛选理由或原文" />
+          <button type="button" id="frDiffStyleBtn" class="mini-btn ghost toggle-on" title="切换「原文/建议分栏对照视图」（浮动窗自动左右并排）与「单框行内差异视图」">对照视图</button>
+          <button type="button" id="frFoldDecidedBtn" class="mini-btn ghost" title="将已标记为「同意」的卡片折叠为单行摘要，聚焦未处理条目">折叠已同意</button>
+        </div>
+        <div id="frQuickNavBar" class="fr-quick-nav" style="display:none;">
+          <div class="fr-quick-steppers">
+            <button type="button" id="frPrevItemBtn" class="mini-btn ghost" title="定位上一条审阅意见">◀</button>
+            <button type="button" id="frNextPendingBtn" class="mini-btn ghost" title="定位下一条尚未处理的审阅意见">下一待审 ▶</button>
+          </div>
+          <div id="frQuickNavPills" class="fr-quick-pills" role="navigation" aria-label="审阅条目快速跳转"></div>
+        </div>
 
         <div id="frList" class="fr-list">
           <div class="empty-hint" style="padding:14px 8px;">
-            设定上方审阅要求后点击 <b>开始全文审阅</b>。<br/><br/>
+            设定上方审阅要求后点击 <b>开始全文审阅</b>（右上角点 <b>浮动窗</b> 可放大自由拖拉检视）。<br/><br/>
             你可以像主编批阅清样一样一气呵成：<br/>
             • 点 <b>✓ 同意</b> — 提交时直接精准写入原文<br/>
-            • 点 <b>✎ 批注</b> — 写下你的不同看法，提交时集中进入下一轮迭代<br/>
-            • 底部对话框随时可向审阅 Agent <b>追问细节</b> 或下达全局新指令
+            • 点 <b>✎ 修改意见</b> — 写下你的真人修改意见（黄色高亮区分），提交时集中进入下一轮迭代<br/>
+            • 点击 PDF 上的 <b>R1、R2</b> 蓝色标记可直接弹出单条 Agent 修改建议
           </div>
         </div>
 
         <div class="fr-footer">
           <div id="frQaBox" class="fr-qa-box"></div>
           <div class="fr-followup-row">
-            <textarea id="frFollowupInput" placeholder="继续追问讨论（Enter），或输入全局补充要求参与下一轮迭代（Ctrl+Enter）..."></textarea>
+            <textarea id="frFollowupInput" placeholder="继续追问讨论（Enter），或输入补充要求仅重新生成候选、不写入磁盘（Ctrl+Enter）..."></textarea>
             <div style="display:flex;flex-direction:column;gap:5px;">
-              <button type="button" id="frAskFollowupBtn" class="mini-btn" style="flex:1;" title="向审阅 Agent 追问讨论（不重置上方卡片）">追问</button>
-              <button type="button" id="frIterGlobalBtn" class="mini-btn" style="flex:1;color:var(--accent);border-color:var(--border-strong);" title="结合此处要求推进下一轮迭代" data-icon="refresh">迭代</button>
+              <button type="button" id="frAskFollowupBtn" class="mini-btn" style="flex:1;" title="向审阅 Agent 追问讨论（不改上方卡片、不写磁盘）">追问</button>
+              <button type="button" id="frIterGlobalBtn" class="mini-btn" style="flex:1;color:var(--accent);border-color:var(--border-strong);" title="仅重新生成有修改意见或补充要求的候选方案（不写入已同意项、不改动磁盘）" data-icon="refresh">再生成</button>
             </div>
           </div>
           <label style="font-size:12px;color:var(--text-2);display:flex;align-items:center;gap:6px;cursor:pointer;">
             <input type="checkbox" id="frHighlightCheck" style="margin:0;accent-color:var(--accent);" />
             <span data-icon="pen">写入修改时用颜色高亮标注（方便在 PDF 回溯，顶部可一键隐藏变回纯黑终稿）</span>
           </label>
-          <button type="button" id="frApplySelectedBtn" class="primary" style="width:100%;padding:9px 12px;" disabled>请先开始全文审阅</button>
+          <div id="frWriteTargetBar" class="fr-write-target-bar" role="status" hidden></div>
+          <div class="fr-write-actions">
+            <button type="button" id="frPreviewWriteBtn" class="mini-btn" title="整批写入前先弹窗预演目标文件清单与前后差异，取消不会修改磁盘" disabled>预演差异</button>
+            <button type="button" id="frApplySelectedBtn" class="primary" style="flex:1;padding:9px 12px;" disabled>请先开始全文审阅</button>
+          </div>
         </div>
       </div>
 
@@ -390,12 +493,24 @@
                 <option value="Helvetica">Helvetica (CVPR/ICML 常用)</option>
                 <option value="TimesNewRomanPSMT">Times New Roman (公式/经典衬线)</option>
               </select>
-              <select id="ilPaletteSelect" style="padding:4px 7px;font-size:12px;" title="批量重映射图形填充与描边为学术标准配色">
-                <option value="okabe-ito" selected>Okabe-Ito 色盲友好科研色</option>
+              <select id="ilPaletteSelect" style="padding:4px 7px;font-size:12px;" title="默认仅统一字体并保留原图数据颜色；如需全局换色请显式选择配色方案">
+                <option value="none" selected>仅统一字体（保持原色）</option>
+                <option value="okabe-ito">Okabe-Ito 色盲友好科研色</option>
                 <option value="nature-slate">Nature 清冷蓝灰高对比</option>
                 <option value="ieee-classic">IEEE 经典沉稳蓝紫</option>
-                <option value="none">仅统一字体（保持原色）</option>
               </select>
+            </div>
+            <input id="ilLockedSeriesInput" placeholder="系列锁色（逗号分隔系列名或色值，如 Ours, #0066BB，换色时保持其曲线/柱/图例原色不变）" style="padding:4px 7px;font-size:11.5px;" />
+          </div>
+
+          <!-- Final Compiled PDF Figure PPI, Placement Width, Fonts & Labels Quality Inspector (B10) -->
+          <div class="il-card">
+            <div class="il-card-title">
+              <span>成稿 PDF 图形与分辨率检查</span>
+              <button type="button" id="ilPdfFigCheckBtn" class="mini-btn" title="检查最终编译 PDF 中各图形放置宽度、有效 PPI（人工确认图种后按对应阈值判定）、内嵌字体与标签图例">检查成稿图形</button>
+            </div>
+            <div id="ilPdfFigCheckBox" style="font-size:11.5px;color:var(--muted);display:flex;flex-direction:column;gap:6px;">
+              对编译后的成稿 PDF 实测每处插图的放置毫米宽度、有效分辨率 (PPI)、字体嵌入及标签图例；人工确认图种后再套用对应标准。
             </div>
           </div>
 
@@ -448,6 +563,214 @@
           </button>
         </div>
       </div>
+
+      <!-- Mode 4: Submission & Revision Full-Lifecycle Workbench (B12 - B15) -->
+      <div id="aiSubmissionPanel" class="il-panel" style="display:none;">
+        <div class="sub-wb-head">
+          <div class="sub-wb-target-row">
+            <span class="sub-wb-target-title" data-icon="target">
+              目标：<strong id="subVenueLabel">未设置目标刊会</strong>
+            </span>
+            <button type="button" id="subChangeVenueBtn" class="link-btn">更换刊会</button>
+          </div>
+          <div class="sub-wb-stage-row">
+            <select id="subStageSelect" title="投稿阶段（自动联动规则库、双盲检查与必填材料）" aria-label="投稿阶段">
+              <option value="initial">初投 (Initial)</option>
+              <option value="discussion">讨论/答辩 (Rebuttal)</option>
+              <option value="revision">返修 (Revision)</option>
+              <option value="camera_ready">终稿 (Camera-Ready)</option>
+            </select>
+            <select id="subArticleTypeSelect" title="稿件类型（如普通稿、Challenge 稿、退修重投稿）" aria-label="稿件类型">
+              <option value="regular">普通稿 (Regular)</option>
+              <option value="challenge">挑战赛稿 (Challenge)</option>
+              <option value="resubmission">重投稿 (Resubmission)</option>
+              <option value="short">短文 (Short)</option>
+              <option value="survey">综述 (Survey)</option>
+            </select>
+          </div>
+          <div id="inlineRoleSubmission" class="inline-role-bar" title="切换投稿合规诊断、附信/亮点起草与返修回复使用的 Agent、模型与思考强度"></div>
+          <div class="seg-group sub-wb-tabs" role="tablist" aria-label="投稿与返修功能模块">
+            <button type="button" id="subTabPreflightBtn" class="active" role="tab" aria-selected="true">合规核查</button>
+            <button type="button" id="subTabBundleBtn" role="tab" aria-selected="false">交付包</button>
+            <button type="button" id="subTabMaterialsBtn" role="tab" aria-selected="false">材料/AI</button>
+            <button type="button" id="subTabRevisionBtn" role="tab" aria-selected="false">返修跟踪</button>
+          </div>
+        </div>
+
+        <div class="il-scroll sub-wb-scroll">
+          <!-- Sub-view 1: B12 Explainable Submission Preflight -->
+          <div id="subViewPreflight" class="sub-view">
+            <div class="il-card">
+              <div class="il-card-title">
+                <span>投稿前可解释规则核查</span>
+                <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                  <button type="button" id="subRunPreflightBtn" class="mini-btn primary" data-icon="refresh">运行核查</button>
+                  <button type="button" id="subAiPreflightFixBtn" class="mini-btn" data-icon="spark" title="调用 Agent 针对下方未通过/待核对规则起草最小化修复建议">Agent 诊断修复</button>
+                </div>
+              </div>
+              <div id="subPreflightVerdictBox" class="sub-verdict-banner">
+                结合当前草稿与最新编译 PDF，按官方指南逐条核查当届模板加载、正文/文献页边界、摘要词数、双盲信号及独立材料，区分硬性要求、建议与未知项。
+              </div>
+              <div id="subAiPreflightBox" class="sub-ai-output" hidden></div>
+            </div>
+            <div id="subPreflightList" class="sub-rule-stack"></div>
+          </div>
+
+          <!-- Sub-view 2: B13 Build Manifest & Clean-Room Delivery / Anonymous Bundle -->
+          <div id="subViewBundle" class="sub-view" hidden>
+            <div class="il-card">
+              <div class="il-card-title">
+                <span>纯净源包清单与离线副本重建</span>
+                <div style="display:flex;gap:5px;">
+                  <button type="button" id="subPlanBundleBtn" class="mini-btn">预检清单</button>
+                  <button type="button" id="subBuildBundleBtn" class="mini-btn primary">离线副本重建</button>
+                </div>
+              </div>
+              <div id="subBundlePolicyBanner" class="sub-verdict-banner">
+                将按目标刊会的单盲/双盲审稿制度与投稿阶段自动判断是否需要匿名包（单盲期刊如 IEEE TMI / TIP / TPAMI 及终稿阶段无需匿名，仅需纯净源包与依赖检查）。
+              </div>
+              <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--text-2);align-items:center;">
+                <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                  <input type="checkbox" id="subAnonModeCheck" />
+                  双盲剥离注释并查五面泄漏
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                  <input type="checkbox" id="subRequireBblCheck" checked />
+                  要求预编译 .bbl
+                </label>
+                <button type="button" id="subAiAnonAuditBtn" class="mini-btn ghost" data-icon="spark" title="调用 Agent 语义排查文中第一人称自引等正则难发现的隐蔽泄密表述">Agent 查隐蔽自引</button>
+              </div>
+              <input id="subWatchTermsInput" placeholder="受控身份词与假名句柄（仅开启双盲匿名检查时生效，逗号分隔如实验室代号、GitHub账号、基金号）..." style="width:100%;padding:5px 8px;font-size:12px;" />
+              <div id="subAiBundleBox" class="sub-ai-output" hidden></div>
+              <div style="font-size:11.5px;color:var(--muted);">
+                自动排除参考库全文 (corpora/)、编辑备份 (tmp/backups/)、内部配置与未引用私有笔记，并在独立临时目录验证离线编译。
+              </div>
+            </div>
+            <div id="subBundleReportBox" class="sub-rule-stack"></div>
+          </div>
+
+          <!-- Sub-view 3: B14 Submission Materials Checklist & Human-Confirmed AI Disclosure -->
+          <div id="subViewMaterials" class="sub-view" hidden>
+            <div class="il-card">
+              <div class="il-card-title">
+                <span>目标刊会投稿材料清单</span>
+                <button type="button" id="subRefreshMaterialsBtn" class="mini-btn" data-icon="refresh">刷新清单</button>
+              </div>
+              <div id="subMaterialsSummaryBox" class="sub-verdict-banner">
+                按目标刊会汇总标题页、作者贡献、利益冲突、附信、亮点、研究意义、图形摘要与报告清单；缺失独立文件精确提示创建路径。
+              </div>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                <button type="button" id="subAiDraftCoverBtn" class="mini-btn" data-icon="spark" title="由 Agent 基于当前稿件起草英文 Cover Letter 草稿（绝不代填全体作者同意或未使用 AI）">Agent 起草附信</button>
+                <button type="button" id="subAiDraftHighlightsBtn" class="mini-btn" data-icon="spark" title="由 Agent 提炼 3–5 条 ≤85 字符的 Highlights 草稿">Agent 提炼亮点</button>
+                <button type="button" id="subAiDraftSigBtn" class="mini-btn" data-icon="spark" title="由 Agent 起草 Statement of Significance 研究意义说明草稿">Agent 起草研究意义</button>
+              </div>
+              <div id="subAiMaterialDraftBox" class="sub-ai-output" hidden></div>
+              <div id="subMaterialsList" class="sub-rule-stack"></div>
+            </div>
+
+            <div class="il-card">
+              <div class="il-card-title">
+                <span>外部 AI 工具补登记与作者确认声明</span>
+              </div>
+              <div class="sub-guard-note">
+                安全准则：系统绝不凭本地日志为空自动填报“未使用 AI”或“所有作者同意”。请补登记网页/外部编辑器中使用的 AI 工具，并由作者本人确认。
+              </div>
+              <div id="subLocalAiHintsBox" style="font-size:11.5px;color:var(--muted);"></div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;">
+                <input id="subExtAiNameInput" placeholder="外部工具名（如 Claude / ChatGPT）" style="padding:4px 7px;font-size:12px;" />
+                <input id="subExtAiModelInput" placeholder="模型或版本（可选）" style="padding:4px 7px;font-size:12px;" />
+              </div>
+              <div style="display:flex;gap:5px;">
+                <select id="subExtAiPurposeSelect" style="flex:1;padding:4px 6px;font-size:12px;">
+                  <option value="grammar_polish">语言润色与语法校对</option>
+                  <option value="translation">中英翻译辅助</option>
+                  <option value="code_or_plot_script">分析或绘图脚本编写</option>
+                  <option value="literature_search">文献检索归纳</option>
+                  <option value="brainstorming">提纲与结构讨论</option>
+                  <option value="other">其他受监督辅助</option>
+                </select>
+                <button type="button" id="subAddExtAiBtn" class="mini-btn" data-icon="plus">补登记工具</button>
+              </div>
+              <div id="subExtAiList" style="display:flex;flex-direction:column;gap:4px;"></div>
+
+              <div style="border-top:1px solid var(--border);padding-top:8px;display:flex;flex-direction:column;gap:6px;">
+                <select id="subAiChoiceSelect" style="width:100%;padding:5px 7px;font-size:12px;" aria-label="AI 使用情况选择">
+                  <option value="unselected">— 请由作者选择实际 AI 使用情况 —</option>
+                  <option value="used_ai_disclosed">已使用 AI 辅助工具并如实披露范围</option>
+                  <option value="no_ai_used">经全体作者核实全程未使用任何生成式 AI</option>
+                </select>
+                <textarea id="subAiStatementInput" class="fr-prompt-ta" style="min-height:56px;" placeholder="可编辑最终投稿 AI 使用声明正文（留空按已登记工具生成草稿）..."></textarea>
+                <div style="display:flex;gap:5px;align-items:center;">
+                  <input id="subAiSignerInput" placeholder="核实确认作者姓名（必填）" style="flex:1;padding:5px 8px;font-size:12px;" />
+                  <button type="button" id="subConfirmAiDeclBtn" class="mini-btn primary">作者确认 AI 声明</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="il-card">
+              <div class="il-card-title">
+                <span>作者名单、利益冲突与全体作者知情确认</span>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:5px;">
+                <input id="subAuthorNameInput" placeholder="作者姓名" style="padding:4px 7px;font-size:12px;" />
+                <input id="subAuthorAffilInput" placeholder="单位 / CRediT角色" style="padding:4px 7px;font-size:12px;" />
+                <button type="button" id="subAddAuthorBtn" class="mini-btn">添加通讯/作者</button>
+              </div>
+              <div id="subAuthorsBox" style="font-size:11.5px;color:var(--text-2);"></div>
+              <input id="subCoiInput" placeholder="利益冲突声明（如 The authors declare no competing interests.）" style="width:100%;padding:5px 8px;font-size:12px;" />
+              <div style="display:flex;gap:5px;align-items:center;">
+                <input id="subAllApproveSignerInput" placeholder="通讯作者签名确认全体作者同意投稿" style="flex:1;padding:5px 8px;font-size:12px;" />
+                <button type="button" id="subConfirmAllApproveBtn" class="mini-btn">确认全体同意并保存</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-view 4: B15 Revision Sub-Question Tracker & Same-Snapshot Triplet Export -->
+          <div id="subViewRevision" class="sub-view" hidden>
+            <div class="il-card">
+              <div class="il-card-title">
+                <span>审稿决定信原文导入与子问题拆分</span>
+                <div style="display:flex;gap:5px;align-items:center;">
+                  <select id="subRevRoundSelect" style="padding:3px 6px;font-size:11.5px;" title="切换返修轮次">
+                    <option value="1">第 1 轮返修</option>
+                    <option value="2">第 2 轮返修</option>
+                    <option value="3">第 3 轮返修</option>
+                  </select>
+                  <select id="subRevDecisionSelect" style="padding:3px 6px;font-size:11.5px;">
+                    <option value="major_revision">大修 (Major)</option>
+                    <option value="minor_revision">小修 (Minor)</option>
+                    <option value="reject_resubmit">重投 (Resubmit)</option>
+                  </select>
+                </div>
+              </div>
+              <textarea id="subRevLetterInput" class="fr-prompt-ta" style="min-height:66px;" placeholder="粘贴审稿决定信原文（永久保留原文，自动把含双任务的意见如 R2.1 拆分为 R2.1a / R2.1b 分别跟踪）..."></textarea>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" id="subImportLetterBtn" class="mini-btn primary">导入并拆分子问题</button>
+                <button type="button" id="subResyncRevBtn" class="mini-btn" title="稿件重排导致行号或 PDF 页码变化时，一键重新定位并刷新位置引用">同步重排位置</button>
+              </div>
+            </div>
+
+            <div class="il-card">
+              <div class="il-card-title">
+                <span>同一冻结快照同步导出三件套</span>
+                <label style="font-size:11.5px;color:var(--muted);display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+                  <input type="checkbox" id="subCompileTripletCheck" />
+                  同时编译三份 PDF
+                </label>
+              </div>
+              <div id="subRevSummaryBanner" class="sub-verdict-banner">
+                双问题意见只答一半不能结束；无原稿改动可附学术理由；重排后旧位置自动失效，导出清稿、标记稿与回复信严格来自同一冻结版本。
+              </div>
+              <button type="button" id="subExportTripletBtn" class="primary" style="width:100%;padding:7px 10px;">
+                同步导出：清稿 + 标记稿 + 点对点回复信
+              </button>
+              <div id="subRevExportsBox" style="font-size:11.5px;color:var(--text-2);"></div>
+            </div>
+
+            <div id="subRevCommentsBox" class="sub-rule-stack"></div>
+          </div>
+        </div>
+      </div>
     </section>
 
     <div id="resizer0" class="resizer"></div>
@@ -466,11 +789,11 @@
   <button id="aiFabBtn" class="ai-fab" title="展开 AI 协作窗口" data-icon="chat">AI 助手</button>
   <div id="toastStack" aria-live="polite" role="status" class="toast-stack"></div>
 
-  <!-- Floating Batch Annotation Basket Widget -->
+  <!-- Floating Batch Human-Modification Basket Widget -->
   <div id="batchAnnotWidget" class="batch-annot-widget">
     <div id="batchAnnotDrawer" class="batch-annot-drawer">
       <div style="display:flex;align-items:center;justify-content:space-between;font-weight:700;font-size:13px;">
-        <span id="batchDrawerTitle">待统一生成建议的修改批注</span>
+        <span id="batchDrawerTitle">待统一生成方案的真人修改意见（黄色高亮）</span>
         <div style="display:flex;gap:6px;">
           <button type="button" id="batchClearAllBtn" class="mini-btn danger">清空全部</button>
           <button type="button" id="batchDrawerCloseBtn" class="mini-btn ghost" data-icon="close" title="关闭" aria-label="关闭"></button>
@@ -479,7 +802,7 @@
       <div id="batchAnnotList" style="display:flex;flex-direction:column;gap:7px;"></div>
     </div>
     <div class="batch-annot-pill">
-      <span data-icon="review" id="batchPillCount" style="font-weight:700;color:var(--text);font-size:calc(var(--ui-font) - 0.5px);">待改批注 (0 处)</span>
+      <span data-icon="pen" id="batchPillCount" style="font-weight:700;color:var(--text);font-size:calc(var(--ui-font) - 0.5px);">真人修改意见 (0 处)</span>
       <button type="button" id="batchToggleDrawerBtn" class="mini-btn ghost">查看 / 编辑 ▴</button>
       <button type="button" id="batchGenerateAllBtn" class="mini-btn primary" data-icon="spark">统一生成修改建议</button>
     </div>
@@ -497,8 +820,7 @@
     <div class="selection-actions">
       <button id="selTranslateBtn" type="button">翻译</button>
       <button id="selSuggestBtn" type="button" data-icon="spark" title="获取三种润色建议">润色</button>
-      <button id="selReviseBtn" type="button" title="写下修改要求或批注">修改</button>
-      <button id="selStashBtn" type="button" title="直接加入批注篮，也可以 Ctrl 点击不连续的句子">批注</button>
+      <button id="selReviseBtn" type="button" title="写下修改意见（可立即生成改写方案，或黄标暂存多处统一修改；也可按住 Ctrl 点击句子快速黄标暂存）">修改</button>
       <button id="selCopyBtn" type="button" title="复制选中的文字 (Ctrl + C)">复制</button>
       <button id="selSourceBtn" type="button" title="在 LaTeX 源稿中定位" data-icon="code">源稿</button>
     </div>
@@ -537,11 +859,33 @@
         <label>关联实验代码工程目录（可选，支持在不同文件夹下）</label>
         <input id="wsCodeDir" placeholder="例如：D:/Projects/my-experiments" />
       </div>
-      <div class="modal-actions">
-        <button id="wsNewBtn">清空新建</button>
-        <button id="wsCloseBtn" class="ghost">关闭</button>
-        <button id="wsSaveBtn" class="primary">保存并切换</button>
+      <div class="modal-actions" style="justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" id="wsStarterEnBtn" class="mini-btn" title="在独立示例目录创建可直接编译的英文示例项目">+ 英文示例项目</button>
+          <button type="button" id="wsStarterZhBtn" class="mini-btn" title="在独立示例目录创建可直接 XeLaTeX 编译的中文示例项目">+ 中文示例项目</button>
+          <button type="button" id="wsEnvCheckBtn" class="mini-btn ghost" title="检查本机编写、TeX/Poppler、Orca、Git 与绘图环境就绪状态">环境自检</button>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button id="wsNewBtn">清空新建</button>
+          <button id="wsCloseBtn" class="ghost">关闭</button>
+          <button id="wsSaveBtn" class="primary">保存并切换</button>
+        </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Environment Capability Self-Check Modal (B01) -->
+  <div id="envCheckModal" class="modal-backdrop">
+    <div class="modal hub-modal" style="width:760px;max-width:95vw;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+        <h3 style="margin:0;" data-icon="sliders">本机环境与能力自检</h3>
+        <div style="display:flex;gap:6px;">
+          <button type="button" id="envRecheckBtn" class="mini-btn" data-icon="refresh">重新检测</button>
+          <button type="button" id="envCloseBtn" class="mini-btn ghost" data-icon="close" title="关闭" aria-label="关闭"></button>
+        </div>
+      </div>
+      <div id="envSummaryBanner" class="hub-section" style="padding:10px 13px;font-size:12.5px;">正在检测本机环境...</div>
+      <div id="envCapabilitiesList" style="display:flex;flex-direction:column;gap:8px;max-height:66vh;overflow-y:auto;"></div>
     </div>
   </div>
 
@@ -565,7 +909,8 @@
         <select id="newFileTemplate">
           <option value="empty" selected>空白文件</option>
           <option value="section">LaTeX 章节模板 (\section{...})</option>
-          <option value="article">完整 LaTeX 论文骨架 (\documentclass{article})</option>
+          <option value="article">完整英文 LaTeX 论文骨架 (\documentclass{article})</option>
+          <option value="article-zh">完整中文 / 中英混排论文骨架 (XeLaTeX + ctex)</option>
           <option value="review">Markdown 审稿笔记模板</option>
         </select>
       </div>
@@ -862,6 +1207,10 @@
             <textarea id="lbGlobalNoteInput" rows="3" placeholder="例如，把 #1 和 #2 的箭头改成紫色虚线"></textarea>
           </div>
           <div class="lb-controls">
+            <div id="lbBindingBox" style="display:none;flex-direction:column;gap:5px;padding:6px 8px;border-radius:6px;background:var(--bg-elev);border:1px solid var(--border);font-size:11.5px;">
+              <div id="lbBindingSummary"></div>
+              <select id="lbBindingSelect" aria-label="确认子图与图注候选" hidden></select>
+            </div>
             <div id="lbSourceStatus" role="status" aria-live="polite"></div>
             <button type="button" class="link-btn" id="lbReloadBtn" hidden>保留圈选并重新载入图稿</button>
             <div class="lb-label"><label for="lbSaveMode">保存方式</label>
@@ -916,25 +1265,45 @@
       <div id="cfgPanelJournal" style="display:flex;flex-direction:column;gap:11px;overflow-y:auto;">
         <div class="hub-section">
           <div class="hub-sec-head">
-            <span>1. 选择本篇论文的目标期刊 / 顶会（自动联动写作规范、插图画板尺寸与期刊参考库）</span>
-            <button type="button" id="cfgToggleCustomJournalBtn" class="mini-btn ghost">+ 自定义新增期刊</button>
+            <span>1. 选择本篇论文的目标期刊 / 会议（分开期刊与会议规则，按阶段与稿型核对官方依据）</span>
+            <button type="button" id="cfgToggleCustomJournalBtn" class="mini-btn ghost">+ 自定义新增刊会</button>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <select id="cfgJournalSelect" style="flex:1;min-width:min(100%,260px);"></select>
-            <button type="button" id="cfgBindJournalOnlyBtn" class="primary" title="保存绑定该目标期刊，不改现有模板">绑定期刊，保留模板</button>
+            <select id="cfgSubmissionStageSelect" title="投稿阶段（影响初投/讨论/返修/终稿页数规则）">
+              <option value="initial" selected>阶段：初投 (Initial)</option>
+              <option value="discussion">阶段：讨论/答辩 (Discussion)</option>
+              <option value="revision">阶段：返修 (Revision)</option>
+              <option value="camera_ready">阶段：终稿 (Camera-Ready)</option>
+            </select>
+            <select id="cfgArticleTypeSelect" title="稿件类型（如 TMI Challenge 稿或退修重投稿）">
+              <option value="regular" selected>类型：普通稿 (Regular)</option>
+              <option value="challenge">类型：挑战赛稿 (Challenge)</option>
+              <option value="resubmission">类型：退修重投 (Resubmission)</option>
+              <option value="short">类型：短文 (Short)</option>
+              <option value="survey">类型：综述 (Survey)</option>
+            </select>
+            <input id="cfgTrialPagesInput" type="number" min="1" max="500" step="1" placeholder="试算页数" title="输入当前稿件页数核对所选阶段规则" style="width:86px;" />
+            <button type="button" id="cfgBindJournalOnlyBtn" class="primary" title="保存绑定该目标刊会、阶段与稿型，不改现有模板">绑定目标，保留模板</button>
           </div>
           <div id="cfgCustomJournalForm" style="display:none;margin-top:10px;padding:10px;background:var(--bg);border:1px solid var(--border);border-radius:8px;flex-direction:column;gap:8px;">
-            <div style="display:grid;grid-template-columns:1.4fr 0.9fr 0.8fr 0.7fr;gap:7px;">
+            <div style="display:grid;grid-template-columns:0.65fr 1.35fr 0.85fr 0.8fr 0.6fr;gap:7px;">
+              <select id="cjCategorySelect" title="区分学术期刊与学术会议">
+                <option value="journal" selected>学术期刊</option>
+                <option value="conference">学术会议</option>
+              </select>
               <input id="cjNameInput" placeholder="期刊/会议全称（如 IEEE TNNLS）" />
               <input id="cjShortInput" placeholder="简称（如 IEEE TNNLS）" />
-              <input id="cjIssnInput" placeholder="ISSN（选填，用于检索近2年文献）" />
+              <input id="cjIssnInput" placeholder="ISSN（期刊选填）" />
               <select id="cjColsSelect"><option value="2" selected>双栏</option><option value="1">单栏</option></select>
             </div>
-            <div style="display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:7px;">
-              <input id="cjClassInput" value="IEEEtran" placeholder="LaTeX Class 如 IEEEtran / elsarticle" />
-              <input id="cjOptsInput" value="journal" placeholder="Class 参数 如 journal / sigconf" />
-              <input id="cjBibInput" value="IEEEtran" placeholder="BibStyle 如 IEEEtran / unsrt" />
-              <button type="button" id="cjCreateSaveBtn" class="mini-btn primary">添加入通用期刊库</button>
+            <div style="display:grid;grid-template-columns:0.9fr 0.9fr 0.85fr 0.85fr 0.85fr auto;gap:7px;">
+              <input id="cjClassInput" value="IEEEtran" placeholder="LaTeX Class 如 IEEEtran" />
+              <input id="cjOptsInput" value="journal" placeholder="Class 参数 如 journal" />
+              <input id="cjBibInput" value="IEEEtran" placeholder="BibStyle 如 IEEEtran" />
+              <input id="cjMaxPagesInput" type="number" min="1" max="500" placeholder="页数上限（未知留空）" />
+              <input id="cjAbstractMaxInput" type="number" min="1" max="5000" placeholder="摘要词数（未知留空）" />
+              <button type="button" id="cjCreateSaveBtn" class="mini-btn primary">添加入通用目录</button>
             </div>
           </div>
           <div id="cfgJournalDetailBox" style="margin-top:9px;font-size:12.5px;line-height:1.55;color:var(--text-2);"></div>
@@ -1164,7 +1533,11 @@
           <div class="seg-group" id="toolsTabSeg">
             <button type="button" data-ttab="bib" class="active" data-icon="book">文献核验</button>
             <button type="button" data-ttab="table" data-icon="columns">数据转三线表</button>
+            <button type="button" data-ttab="plot" data-icon="spark">可复现制图</button>
             <button type="button" data-ttab="notation" data-icon="review">缩写与符号</button>
+            <button type="button" data-ttab="outline" data-icon="target">反向提纲</button>
+            <button type="button" data-ttab="evidence" data-icon="pin">论断证据</button>
+            <button type="button" data-ttab="p2" data-icon="sliders">扩展生态 P2</button>
           </div>
           <button type="button" id="toolsCloseBtn" class="mini-btn ghost" data-icon="close" title="关闭" aria-label="关闭"></button>
         </div>
@@ -1175,7 +1548,7 @@
         <div style="display:flex;gap:8px;align-items:center;">
           <span style="font-size:12.5px;color:var(--muted);">选择 .bib 文件：</span>
           <select id="toolBibSelect" style="flex:1;min-width:125px;"></select>
-          <button type="button" id="toolBibRunBtn" class="primary" data-icon="search">核验真伪与出版状态</button>
+          <button type="button" id="toolBibRunBtn" class="primary" data-icon="search" title="分开比对公开索引中的题录元数据（DOI、题名、作者、年份、刊名）与已收录的撤稿状态；未命中撤稿索引不代表无更正或关注声明">比对题录与撤稿索引</button>
         </div>
         <div id="toolBibResultBox" style="display:flex;flex-direction:column;gap:8px;">
           <div class="empty-hint">查询公开学术库，逐条展示标识符、作者与题名的匹配依据。未检索到记录时请人工核实。正式发表版本经你确认后才会写入。</div>
@@ -1192,9 +1565,13 @@
             <input type="checkbox" id="toolTableBoldBestCheck" checked style="accent-color:var(--accent);" />
             最优加粗/次优下划线
           </label>
+          <button type="button" id="toolDictInspectBtn" class="mini-btn" title="解析并复核字段类型、单位、方向、精度、缺失码、分组配对及误差定义（源文件零写入）">复核数据字典</button>
+          <button type="button" id="toolDataImpactBtn" class="mini-btn" title="对比已插入三线表、关联图稿及正文结果与最新数据文件的差异，支持保留手工修改合并刷新">扫描数据更新影响</button>
           <button type="button" id="toolTableGenBtn" class="primary">生成三线表 LaTeX</button>
         </div>
         <textarea id="toolTableRawInput" rows="5" placeholder="也可直接在此粘贴 CSV / TSV / Markdown 表格或 JSON 实验结果（例如：Method,AUC,F1,HD95↓）..." style="font-family:var(--mono);font-size:12px;"></textarea>
+        <div id="tableDictBox" class="hub-section" style="display:none;flex-direction:column;gap:8px;padding:10px 12px;"></div>
+        <div id="tableImpactBox" class="hub-section" style="display:none;flex-direction:column;gap:8px;padding:10px 12px;"></div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <label>小数位 <input id="tableDecimals" type="number" min="0" max="20" placeholder="保留原值" style="width:100px"></label>
           <span>生成后可调整每列的排名方向，再次生成以更新结果。</span>
@@ -1222,6 +1599,260 @@
           <div class="empty-hint">自动扫描英文缩写首次出现漏定义/重复定义、目标期刊图表缩写违规（如 IEEE 句中误写 Figure 1）及数学符号冲突。</div>
         </div>
       </div>
+
+      <!-- Tool 4: Local Reverse Outline & Contribution-to-Evidence Traceability (B03) -->
+      <div id="toolPanelOutline" style="display:none;flex-direction:column;gap:10px;overflow-y:auto;">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="font-size:12.5px;color:var(--muted);">筛选角色：</span>
+            <select id="toolOutlineRoleFilter" title="按论证角色或待复核状态筛选段落">
+              <option value="all">全部段落与摘要对照</option>
+              <option value="needs_review">⚠ 仅看待复核项</option>
+              <option value="gap">研究空缺 (Gap)</option>
+              <option value="claim">核心主张 (Claim)</option>
+              <option value="evidence">实验证据 (Evidence)</option>
+              <option value="limitation">限定与局限 (Limitation)</option>
+            </select>
+          </div>
+          <button type="button" id="toolOutlineRunBtn" class="primary" data-icon="refresh">解析当前提纲与证据对照</button>
+        </div>
+        <div id="toolOutlineResultBox" style="display:flex;flex-direction:column;gap:10px;">
+          <div class="empty-hint">本地解析章节与段落结构（不写回 TeX 原稿，兼容非标准结构），追踪摘要结论对应的正文段落与图表证据，支持作者填写并确认段意。</div>
+        </div>
+      </div>
+
+      <!-- Tool 5: Local Illustrator-Free Reproducible Scientific Plotting (B08) -->
+      <div id="toolPanelPlot" style="display:none;flex-direction:column;gap:10px;overflow-y:auto;">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <select id="toolPlotFileSelect" style="flex:1;min-width:210px;"></select>
+          <select id="toolPlotTypeSelect" title="选择本地可复现科研图表类型">
+            <option value="interval">区间/误差棒图 (Interval / Mean±SD)</option>
+            <option value="line">折线图 (Line)</option>
+            <option value="paired_dot_line">配对点线图 (Paired Dot-Line)</option>
+            <option value="scatter">散点图 (Scatter · 仅限逐样本原始点)</option>
+          </select>
+          <input id="toolPlotNameInput" value="exp_plot" placeholder="输出图名 (如 exp_plot)" style="width:140px;" />
+          <button type="button" id="toolPlotPreviewBtn" class="mini-btn" title="仅在本地内存预演矢量图形与校验配对/汇总规则，不写入磁盘">预演图形</button>
+          <button type="button" id="toolPlotSaveBtn" class="primary" title="无需 Illustrator，直接保存矢量 SVG、可编译 PDF、可编辑参数 .plot.json 与重绘脚本">保存矢量图与脚本</button>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:7px;">
+          <input id="toolPlotXInput" placeholder="X 列名（留空自动识别）" />
+          <input id="toolPlotYInput" placeholder="Y 列名（留空自动识别）" />
+          <input id="toolPlotGroupInput" placeholder="分组列 Group（选填）" />
+          <input id="toolPlotPairInput" placeholder="配对 ID 列 Pair（配对图必填）" />
+          <input id="toolPlotErrInput" placeholder="误差列 Err（或用单元格 ±）" />
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <input id="toolPlotCaptionInput" placeholder="图注 Caption（留空自动生成并附误差/样本说明）" style="flex:1;min-width:220px;" />
+          <input id="toolPlotLabelInput" placeholder="标签 Label (如 fig:exp_plot)" style="width:165px;" />
+        </div>
+        <textarea id="toolPlotRawInput" rows="3" placeholder="若未选择上方数据文件，也可在此粘贴 CSV / TSV / JSON 实验数据..." style="font-family:var(--mono);font-size:12px;"></textarea>
+        <div id="toolPlotStatusBox" style="font-size:12px;color:var(--muted);"></div>
+        <div id="toolPlotPreviewBox" class="hub-section" style="display:none;align-items:center;justify-content:center;padding:10px;background:#fff;border-radius:8px;overflow:auto;"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:11.5px;color:var(--muted);">无须安装 Adobe Illustrator 即可生成 LaTeX 原生矢量 PDF 并与同源三线表共享版本追踪。</span>
+          <button type="button" id="toolPlotInsertLatexBtn" disabled>插入图稿 LaTeX 到编辑器</button>
+        </div>
+        <div id="toolPlotSavedList" style="display:flex;flex-direction:column;gap:6px;"></div>
+      </div>
+
+      <!-- Tool 6: Claim-to-Evidence Binding & Retraction / Correction / Concern Alerts (B11) -->
+      <div id="toolPanelEvidence" style="display:none;flex-direction:column;gap:10px;overflow-y:auto;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:12px;color:var(--muted);">一句话对应一处参考库原文页/表/段落，区分「仅摘要 / 节选 / 指定原文」，监控撤稿、更正与关注声明；无证据时绝不标为「论断已证实」。</span>
+          <button type="button" id="toolEvidenceRefreshBtn" class="primary" data-icon="refresh">刷新证据与状态</button>
+        </div>
+        <div id="toolEvidenceSummaryBox" class="sub-verdict-banner">
+          点击「刷新证据与状态」扫描当前稿件引用句并核对已绑定的参考库原文版本、DOI 与出版声明。
+        </div>
+        <div class="hub-section" style="display:flex;flex-direction:column;gap:7px;padding:10px 12px;">
+          <strong style="font-size:12.5px;">绑定当前论断句 → 参考库原文出处</strong>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <input id="toolEvClaimInput" placeholder="输入或从下方未绑定引用句一键载入原句..." style="flex:1;min-width:220px;" />
+            <button type="button" id="toolEvUseSelBtn" class="mini-btn" title="读取编辑器当前选中句子">载入编辑器选句</button>
+          </div>
+          <div style="display:grid;grid-template-columns:1.4fr 1fr 0.8fr 0.7fr;gap:6px;">
+            <select id="toolEvCorpusSelect" aria-label="选择参考库文献"></select>
+            <select id="toolEvLevelSelect" aria-label="证据级别">
+              <option value="verified_source_location">指定原文页/表 (全文证实)</option>
+              <option value="excerpt">二手节选 (未核全页)</option>
+              <option value="abstract_only">仅摘要 (未读全文)</option>
+            </select>
+            <select id="toolEvTargetKindSelect" aria-label="出处类型">
+              <option value="page">原文页</option>
+              <option value="table">原文表</option>
+              <option value="paragraph">原文段落</option>
+              <option value="figure">原文图</option>
+            </select>
+            <input id="toolEvPageInput" type="number" min="1" placeholder="页码" />
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1.2fr;gap:6px;">
+            <input id="toolEvRefInput" placeholder="表/图/段落标号（如 Table 2, Para 3）" />
+            <select id="toolEvDirectionSelect" aria-label="支持方向">
+              <option value="supports">支持本句论断 (Supports)</option>
+              <option value="partially_supports">部分支持/有条件 (Partially)</option>
+              <option value="contradicts">反例/冲突 (Contradicts)</option>
+              <option value="background_context">背景引用 (Background)</option>
+            </select>
+            <input id="toolEvCondInput" placeholder="适用条件（如 3T 成年脑部队列）" />
+          </div>
+          <textarea id="toolEvQuoteInput" rows="2" placeholder="摘录参考库原文句子、表格数值或对应依据..." style="font-size:12px;"></textarea>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+            <button type="button" id="toolEvPreviewPagesBtn" class="mini-btn">查看该文献原文页与表</button>
+            <button type="button" id="toolEvCheckPubStatusBtn" class="mini-btn">联机查撤稿/更正/关注声明</button>
+            <button type="button" id="toolEvBindBtn" class="mini-btn primary">绑定此句证据</button>
+          </div>
+          <div id="toolEvPagesBox" style="font-size:11.5px;color:var(--text-2);display:flex;flex-direction:column;gap:4px;"></div>
+        </div>
+        <div id="toolEvidenceListBox" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
+
+      <!-- Tool 7: P2 Extended Research Capabilities (C01 - C08) -->
+      <div id="toolPanelP2" style="display:none;flex-direction:column;gap:10px;overflow-y:auto;">
+        <div class="seg-group" id="p2SubTabSeg" style="flex-wrap:wrap;">
+          <button type="button" data-p2tab="zotero" class="active">C01 Zotero</button>
+          <button type="button" data-p2tab="workbook">C02 工作簿</button>
+          <button type="button" data-p2tab="scripts">C03 脚本联动</button>
+          <button type="button" data-p2tab="checklist">C04 检查表</button>
+          <button type="button" data-p2tab="collab">C05 合作审阅</button>
+          <button type="button" data-p2tab="chinese">C06 中文/学位</button>
+          <button type="button" data-p2tab="venues">C07 选刊比较</button>
+          <button type="button" data-p2tab="proof">C08 校样归档</button>
+        </div>
+
+        <!-- C01 Zotero -->
+        <div id="p2ViewZotero" style="display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <input id="p2ZoteroUrlInput" value="http://127.0.0.1:23119" style="width:210px;" title="Zotero 本机只读 API 地址" />
+            <button type="button" id="p2ZoteroConnectBtn" class="primary">只读连接本机 Zotero</button>
+            <select id="p2ZoteroFormatSelect" style="width:140px;">
+              <option value="bibtex">离线 BibTeX</option>
+              <option value="csl-json">离线 CSL-JSON</option>
+            </select>
+            <button type="button" id="p2ZoteroCompareBtn">对照本地文献库</button>
+            <button type="button" id="p2ZoteroImportBtn" class="primary" disabled>预览并导入勾选</button>
+          </div>
+          <div id="p2ZoteroStatusBanner" class="sub-verdict-banner">只读访问本机 Zotero；断连时支持粘贴 BibTeX / CSL-JSON 回退，预印本与同标题不同文献绝不自动合并。</div>
+          <textarea id="p2ZoteroFallbackInput" rows="3" placeholder="Zotero 未启动时，在此粘贴 BibTeX (.bib) 或 CSL-JSON (.json) 内容进行对照导入..." style="font-size:12px;"></textarea>
+          <div id="p2ZoteroResultBox" style="display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+
+        <!-- C02 Workbook -->
+        <div id="p2ViewWorkbook" style="display:none;flex-direction:column;gap:8px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <input id="p2WbFileInput" placeholder="输入项目内工作簿路径（如 data/results.xlsx）" style="flex:1;min-width:200px;" />
+            <select id="p2WbSheetSelect" style="width:150px;"></select>
+            <input id="p2WbHeaderRowInput" type="number" min="1" value="1" style="width:72px;" title="表头行号" />
+            <button type="button" id="p2WbInspectBtn" class="primary">只读解析（不执行宏）</button>
+            <button type="button" id="p2WbAnalyzeBtn">排除隐藏行并记录日志</button>
+          </div>
+          <div id="p2WbResultBox" style="display:flex;flex-direction:column;gap:8px;"></div>
+        </div>
+
+        <!-- C03 Script Lineage -->
+        <div id="p2ViewScripts" style="display:none;flex-direction:column;gap:8px;">
+          <div style="display:grid;grid-template-columns:1fr 1.2fr 1fr 1fr 90px auto;gap:5px;">
+            <input id="p2ScriptLabelInput" placeholder="任务名称" />
+            <input id="p2ScriptPathInput" placeholder="脚本路径（.py/.R/.qmd/.ipynb）" />
+            <input id="p2ScriptInputsInput" placeholder="输入文件（逗号隔开）" />
+            <input id="p2ScriptOutputsInput" placeholder="产物文件（逗号隔开）" />
+            <input id="p2ScriptSeedInput" placeholder="种子" />
+            <button type="button" id="p2ScriptBindBtn" class="primary">关联脚本</button>
+          </div>
+          <div id="p2ScriptsListBox" style="display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+
+        <!-- C04 Study Checklist -->
+        <div id="p2ViewChecklist" style="display:none;flex-direction:column;gap:8px;">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <select id="p2ChecklistSelect" style="flex:1;min-width:220px;">
+              <option value="claim-2024">医学影像 AI — CLAIM 2024</option>
+              <option value="neurips-ml">机器学习方法 — NeurIPS Paper Checklist</option>
+              <option value="tripod-ai">临床预测模型 — TRIPOD+AI</option>
+              <option value="prisma-2020">系统综述 — PRISMA 2020</option>
+              <option value="strobe">观察性研究 — STROBE</option>
+            </select>
+            <button type="button" id="p2ChecklistExportBtn" class="primary">导出原版编号清单 (MD / LaTeX)</button>
+          </div>
+          <div id="p2ChecklistSummaryBox" class="sub-verdict-banner"></div>
+          <div id="p2ChecklistItemsBox" style="display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+
+        <!-- C05 Collaborator Review Packet -->
+        <div id="p2ViewCollab" style="display:none;flex-direction:column;gap:8px;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button type="button" id="p2CollabExportBtn" class="primary">导出离线只读审阅稿 (HTML + JSON)</button>
+            <button type="button" id="p2CollabImportBtn">导入评阅 JSON（多评阅人不覆盖）</button>
+          </div>
+          <div id="p2CollabSummaryBox" class="sub-verdict-banner"></div>
+          <textarea id="p2CollabImportInput" rows="3" placeholder="在此粘贴导师或合作者从离线审阅稿导出的结构化 JSON..." style="font-size:12px;"></textarea>
+          <div id="p2CollabCommentsBox" style="display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+
+        <!-- C06 Chinese Journal & Thesis -->
+        <div id="p2ViewChinese" style="display:none;flex-direction:column;gap:8px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <select id="p2ZhPresetSelect" style="width:230px;">
+              <option value="cn-journal-gbt7714-2015">中文期刊 · GB/T 7714—2015</option>
+              <option value="cn-journal-gbt7714-2025">中文期刊 · GB/T 7714—2025</option>
+              <option value="cn-thesis-master">中文硕士学位论文配置</option>
+              <option value="cn-thesis-phd">中文博士学位论文配置</option>
+            </select>
+            <select id="p2ZhBibVerSelect" style="width:150px;">
+              <option value="GBT7714-2015">GB/T 7714—2015</option>
+              <option value="GBT7714-2025">GB/T 7714—2025</option>
+            </select>
+            <input id="p2ZhSchoolInput" placeholder="可选：院校研究生院名称（冲突时并列来源）" style="flex:1;min-width:160px;" />
+            <button type="button" id="p2ZhSaveBtn" class="primary">保存偏好</button>
+            <button type="button" id="p2ZhInspectBtn">扫描中文稿件</button>
+          </div>
+          <div id="p2ZhResultBox" style="display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+
+        <!-- C07 Venue Compare -->
+        <div id="p2ViewVenues" style="display:none;flex-direction:column;gap:8px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <select id="p2VenueASelect" style="flex:1;min-width:180px;"></select>
+            <span style="font-weight:700;">VS</span>
+            <select id="p2VenueBSelect" style="flex:1;min-width:180px;"></select>
+            <button type="button" id="p2VenueCompareBtn" class="primary">并排比较转投成本</button>
+          </div>
+          <div id="p2VenueResultBox" style="display:flex;flex-direction:column;gap:8px;"></div>
+        </div>
+
+        <!-- C08 Proof & Read-Only Archive -->
+        <div id="p2ViewProof" style="display:none;flex-direction:column;gap:8px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <textarea id="p2ProofAcceptedInput" rows="4" placeholder="粘贴录用稿关键段落/作者列表/图例/资助信息..." style="font-size:12px;"></textarea>
+            <textarea id="p2ProofPublisherInput" rows="4" placeholder="粘贴出版社校样对应文本（自动查负号丢失、图例换位、作者顺序变化）..." style="font-size:12px;"></textarea>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button type="button" id="p2ProofCompareBtn" class="primary">核查校样差异（绝不自动回复）</button>
+            <input id="p2ArchiveVenueInput" placeholder="录用刊会名称" style="width:130px;" />
+            <input id="p2ArchiveMsIdInput" placeholder="稿件编号" style="width:120px;" />
+            <input id="p2ArchiveDoiInput" placeholder="终稿 DOI" style="width:150px;" />
+            <input id="p2ArchiveCodeUrlInput" placeholder="公开代码/数据链接" style="flex:1;min-width:130px;" />
+            <button type="button" id="p2ArchiveCreateBtn">生成只读归档 (SHA-256)</button>
+          </div>
+          <div id="p2ArchiveStatusBox" class="sub-verdict-banner">校样核查与只读归档均严格本地处理，绝不自动对外发送回复。</div>
+          <div id="p2ProofResultBox" style="display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Command Search & Recent Tasks Modal (Ctrl+K) -->
+  <div id="commandPaletteModal" class="modal-backdrop" style="z-index:275;">
+    <div class="modal hub-modal cmd-palette-modal" style="width:620px;max-width:95vw;max-height:82vh;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+        <h3 style="margin:0;" data-icon="search">命令搜索与最近任务</h3>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button type="button" id="cmdPaletteClearRecentBtn" class="mini-btn ghost" title="清空最近执行任务记录" hidden>清空最近</button>
+          <button type="button" id="cmdPaletteCloseBtn" class="mini-btn ghost" data-icon="close" title="关闭 (Esc)" aria-label="关闭"></button>
+        </div>
+      </div>
+      <input type="search" id="cmdPaletteInput" placeholder="输入命令、工作区模式、工具或项目文件名（↑↓ 选择，Enter 执行）..." aria-label="搜索命令、文件与最近任务" autocomplete="off" />
+      <div id="cmdPaletteList" class="cmd-palette-list" role="listbox" aria-label="命令与最近任务结果"></div>
     </div>
   </div>
 

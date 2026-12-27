@@ -6,10 +6,16 @@ import { readRequestBody, sendJson } from "../httpBoundary.js";
 import { createReadStream, existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { renderVectorPdfOrAiToPng } from "../figureContext.js";
-import { extractPdfLayout, getPdfCacheKey, renderPdfPagePng } from "../pdfInteractive.js";
+import { extractPdfLayout, getPdfCacheKey, renderPdfPagePng, type PdfColumnMode } from "../pdfInteractive.js";
 import { pdfSentences } from "../pdfReadingOrder.js";
 import { makeSourceReader, locatePdfSource } from "../suggestionSource.js";
-import { locatePdfSentences } from "../suggestionAlignment.js";
+import { locatePdfSentencesWithConfidence } from "../suggestionAlignment.js";
+
+function parseColumnMode(raw: unknown): PdfColumnMode {
+  if (raw === undefined || raw === null || raw === "") return "auto";
+  if (raw === "auto" || raw === "single" || raw === "two_column") return raw;
+  throw new AppError(400, "无效的 PDF 分栏模式，仅支持 auto / single / two_column");
+}
 
 function checkAsset(file: string, limit = 512 * 1024 ** 2) {
   const item = statSync(file);
@@ -45,28 +51,30 @@ export async function assetsRoute({ req, res, url, active }: RouteContext) {
       ]);
       sendJson(res, 200, result);
     } else {
-      const layout = await extractPdfLayout(target);
+      const columnMode = parseColumnMode(body.columnMode);
+      const layout = await extractPdfLayout(target, columnMode);
       if (layout.cacheKey !== body.cacheKey) throw new AppError(409, "PDF 已变化，请刷新预览后再定位。");
-      const choices = locatePdfSentences(
+      const located = locatePdfSentencesWithConfidence(
         String(body.excerpt),
         Number(body.start),
         Number(body.end),
         pdfSentences(layout.pages),
       );
-      sendJson(res, 200, { choices, ambiguous: choices.length > 1 });
+      sendJson(res, 200, located);
     }
     return;
   }
   if (req.method === "GET" && url.pathname === "/api/pdf/layout") {
     const rel = url.searchParams.get("path") ?? "";
     if (!/\.pdf$/i.test(rel)) throw new AppError(400, "请选择 PDF 文件");
+    const columnMode = parseColumnMode(url.searchParams.get("columnMode"));
     const target = safeResolve(active.paperDir, rel);
     if (!target || !existsSync(target)) {
       sendJson(res, 404, { error: "PDF not found" });
       return;
     }
     checkAsset(target);
-    const layout = await extractPdfLayout(target);
+    const layout = await extractPdfLayout(target, columnMode);
     sendJson(res, 200, layout);
     return;
   }

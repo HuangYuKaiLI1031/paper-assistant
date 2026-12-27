@@ -8,6 +8,7 @@ import {
   findSuggestionChoices,
   resolveSuggestionSource,
   preservesSuggestionAnchors,
+  analyzeFactChanges,
 } from "./dist/ui/suggestionAlignment.js";
 
 const check = (id, title, fn) =>
@@ -225,5 +226,68 @@ await check("SA9", "不接受把邻句写回，但允许拆句和普通短语复
   );
   assert.equal(preservesSuggestionAnchors(current, revised, { before: "We", after: "in abundance." }), true);
 });
+
+await check(
+  "SA10",
+  "统一科研事实校验拦截数值/引文归属交换、单位、负号、不等式、否定与破损结构，且对正常语序改写零误报",
+  () => {
+    for (const [orig, safe] of [
+      ["We use 20 samples.", "We examine 20 samples."],
+      [
+        "Method A achieved 91.2\\% accuracy, whereas Method B achieved 83.4\\%.",
+        "Whereas Method B reached 83.4\\%, Method A attained 91.2\\% accuracy.",
+      ],
+      [
+        "A \\cite{one} uses attention, whereas B \\cite{two} relies on hashing.",
+        "While B \\cite{two} relies on hashing, A \\cite{one} uses attention.",
+      ],
+      ["B and A scored 83 and 91, respectively.", "A and B scored 91 and 83, respectively."],
+      [
+        "Not only Method A, but also Method B improved stability.",
+        "Both Method A and Method B improved stability.",
+      ],
+    ]) {
+      const res = analyzeFactChanges(orig, safe);
+      assert.equal(
+        res.ok,
+        true,
+        `Expected safe rewrite to pass: ${orig} -> ${safe} (${res.reasons.join(",")})`,
+      );
+    }
+
+    for (const [id, orig, risky] of [
+      ["number", "We use 20 samples.", "We use 30 samples."],
+      ["ascii-minus", "The change was -5.", "The change was 5."],
+      ["unicode-minus", "The change was −5.", "The change was 5."],
+      ["swap", "A scored 91 and B scored 83.", "A scored 83 and B scored 91."],
+      [
+        "swap-respectively",
+        "A and B scored 91 and 83, respectively.",
+        "A and B scored 83 and 91, respectively.",
+      ],
+      ["unit", "Latency was 10 ms.", "Latency was 10 s."],
+      ["inequality-math", "We observe $p<0.05$.", "We observe $p>0.05$."],
+      ["negation", "The effect was not significant.", "The effect was significant."],
+      ["citations", "A \\cite{one} and B \\cite{two}.", "A \\cite{two} and B \\cite{one}."],
+      ["panel", "See Fig.~\\ref{fig:test}a.", "See Fig.~\\ref{fig:test}b."],
+      ["comma", "The count is 1,500.", "The count is 1.500."],
+      ["direction", "Method A was higher than Method B.", "Method A was lower than Method B."],
+    ]) {
+      const res = analyzeFactChanges(orig, risky);
+      assert.equal(res.ok, false, `Expected sensitive edit ${id} to be caught`);
+      assert.equal(res.structuralError, null);
+      assert.equal(
+        preservesSuggestionAnchors(orig, risky),
+        false,
+        `Expected suggestion filter to block ${id}`,
+      );
+    }
+
+    const broken = analyzeFactChanges("We record outcomes.", "We record {outcomes.");
+    assert.equal(broken.ok, false);
+    assert.ok(broken.structuralError);
+    assert.equal(preservesSuggestionAnchors("We record outcomes.", "We record {outcomes."), false);
+  },
+);
 
 save("suggestion-alignment-results");

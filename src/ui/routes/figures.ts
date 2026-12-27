@@ -26,6 +26,7 @@ import {
   describeRegionPositionLabel,
   FigureRegionAnnotation,
   resolveFigureContextInPaper,
+  resolveSelectedFigureContextForModel,
 } from "../figureContext.js";
 import {
   generateIllustratorExtendScriptPlan,
@@ -96,6 +97,8 @@ export async function figuresRoute({ req, res, url, active, studio, bindSession 
 
     const allPaperFiles = walkFiles(active.paperDir);
     const figCtx = resolveFigureContextInPaper(active.paperDir, figurePath, allPaperFiles);
+    const selectedBindingId = body.selectedBindingId ? String(body.selectedBindingId).trim() : undefined;
+    const confirmedCtx = resolveSelectedFigureContextForModel(figCtx, selectedBindingId);
 
     // Mode B: Send silent paper context + per-pin / merged overall annotations to Chat/Coding Agent
     if (targetMode === "chat") {
@@ -125,8 +128,8 @@ export async function figuresRoute({ req, res, url, active, studio, bindSession 
           ? `- **关联矢量源文件**：\`${active.paperDir}/${figCtx.masterVectorPath}\``
           : "",
         active.codeDir ? `- **关联实验代码工程**：\`${active.codeDir}\`` : "",
-        `- **正文位置**：${figCtx.locationSummary}`,
-        `- **文中作用**：${figCtx.purposeSummary}`,
+        `- **正文位置**：${confirmedCtx.locationSummary}`,
+        `- **文中作用**：${confirmedCtx.purposeSummary}`,
         rawAnns.length > 0
           ? `\n### 2. 图上圈选位置与单处意见（共 ${rawAnns.length} 处，坐标原点为插图左上角 0%,0%）`
           : "",
@@ -293,8 +296,8 @@ export async function figuresRoute({ req, res, url, active, studio, bindSession 
 
         const surgicalInstruction = [
           `目标插图：${figCtx.figurePath}`,
-          `论文位置（供理解上下文）：${figCtx.locationSummary}`,
-          `文中作用（供理解上下文）：${figCtx.purposeSummary}`,
+          `论文位置（供理解上下文）：${confirmedCtx.locationSummary}`,
+          `文中作用（供理解上下文）：${confirmedCtx.purposeSummary}`,
           "",
           rawAnns.length > 0
             ? `作者在放大检视该插图时，圈选标记了以下 ${rawAnns.length} 处区域（#1 ~ #${rawAnns.length}）。请在**保留未涉及区域完好**的前提下，结合每处单条意见与最下方的「总体修改要求 / 多处批注合并意见」，精准修改对应矢量对象（按下方各区的 textFrames[i] / pathItems[i] 索引修改原有文字或线条，不能在上方覆盖新箭头代替改线）：`
@@ -460,18 +463,54 @@ export async function figuresRoute({ req, res, url, active, studio, bindSession 
 
   if (req.method === "POST" && url.pathname === "/api/illustrator/harmonize") {
     const body = await readRequestBody(req);
-    const { target } = await inspectFigure(active.paperDir);
+    const { target, docSummary } = await inspectFigure(active.paperDir);
+    const paletteId = String(body.paletteId || "none");
+    const pal = paletteId !== "none" ? ACADEMIC_COLOR_PALETTES[paletteId] : undefined;
+    if (paletteId !== "none" && !pal) throw new AppError(400, "未知的学术配色方案");
+    const lockedColors = Array.isArray(body.lockedColors)
+      ? (body.lockedColors as string[]).map((s) => String(s).trim()).filter(Boolean)
+      : undefined;
+    const lockedSeriesNames = Array.isArray(body.lockedSeriesNames)
+      ? (body.lockedSeriesNames as string[]).map((s) => String(s).trim()).filter(Boolean)
+      : undefined;
     const params = {
       fontFamily: String(body.fontFamily || "ArialMT"),
       minPt: Number(body.minPt ?? 7),
       maxPt: Number(body.maxPt ?? 10.5),
-      paletteId: String(body.paletteId || "none"),
+      paletteId,
+      ...(lockedColors?.length ? { lockedColors } : {}),
+      ...(lockedSeriesNames?.length ? { lockedSeriesNames } : {}),
     };
+    const textCount = docSummary.textFrameCount ?? 0;
+    const fillCount = docSummary.filledPathCount ?? 0;
+    const strokeCount = docSummary.strokedPathCount ?? 0;
+    const preservedBars = docSummary.preservedColorbarCount ?? 0;
+    const lockDesc =
+      lockedColors?.length || lockedSeriesNames?.length
+        ? `；已启用系列锁色 (${[...(lockedSeriesNames ?? []), ...(lockedColors ?? [])].join("、")})`
+        : "";
+    const recolorRequested = Boolean(pal);
+    const summary = pal
+      ? `统一字体为 ${params.fontFamily}（${params.minPt}–${params.maxPt} pt）并按系列应用「${pal.label}」全局换色（涉及文本框 ${textCount} 处、填充对象 ${fillCount} 处、描边路径 ${strokeCount} 处` +
+        (preservedBars ? `；自动保留色标/渐变 ${preservedBars} 处` : "") +
+        lockDesc +
+        "）"
+      : `仅统一字体为 ${params.fontFamily}（${params.minPt}–${params.maxPt} pt），保留原图全部数据与图例颜色（涉及文本框 ${textCount} 处，图形换色 0 处）`;
+    const affectedObjects = recolorRequested
+      ? docSummary.recolorCandidates?.length
+        ? docSummary.recolorCandidates
+        : [`共 ${docSummary.pathItemCount ?? 0} 条路径（填充 ${fillCount} 处，描边 ${strokeCount} 处）`]
+      : [];
     const action = {
-      summary: "统一字体和配色 " + JSON.stringify(params),
+      summary,
       run: () => harmonizeIllustratorAcademicStyle(params),
     };
-    return sendJson(res, 200, { ok: true, ...previewPlan(active, target, action) });
+    return sendJson(res, 200, {
+      ok: true,
+      recolorRequested,
+      affectedObjects,
+      ...previewPlan(active, target, action),
+    });
   }
   if (req.method === "POST" && url.pathname === "/api/illustrator/ai-edit") {
     const body = await readRequestBody(req);

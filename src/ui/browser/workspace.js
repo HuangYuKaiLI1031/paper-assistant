@@ -92,6 +92,8 @@ async function loadInfo(resetSelection = false) {
     state.activePdf = "";
     state.cmpPdf = "";
     state.cmpMd = "";
+    state.pipeline = makeInitialPipeline();
+    syncStalePdfBanner();
     $("editor").value = "";
     $("currentFile").textContent = "未选择文件";
     $("pdfFrame").src = "about:blank";
@@ -138,8 +140,143 @@ async function loadInfo(resetSelection = false) {
     const second = state.pdfFiles.find((f) => f !== state.activePdf) || state.pdfFiles[0];
     openComparePdf(second);
   }
+  const guide = $("emptyProjectGuide");
+  if (guide) {
+    const isEmptyPaper = state.texFiles.length === 0 && state.mdFiles.length === 0;
+    guide.hidden = !isEmptyPaper;
+  }
   renderLists();
 }
+
+async function openEnvironmentSelfCheckModal() {
+  const modal = $("envCheckModal");
+  if (!modal) return;
+  modal.classList.add("open");
+  $("envSummaryBanner").textContent = "正在检测本机编写、TeX/Poppler、Orca、Git 与绘图环境...";
+  $("envCapabilitiesList").innerHTML = renderSkeletonBlock("正在扫描系统工具链...");
+  try {
+    const res = await fetch("/api/system/self-check");
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw Error(data.error || "环境检测失败");
+    const r = data.report;
+    $("envSummaryBanner").innerHTML =
+      "<b>总体状态</b>：" +
+      (r.canEditAndCompileOffline
+        ? '<span style="color:var(--ok);font-weight:700;">✓ 本地离线编写与 LaTeX 编译就绪</span>'
+        : '<span style="color:var(--warn);font-weight:700;">⚠ 本地编写就绪，部分外部编译组件待安装</span>') +
+      " · Poppler 交互解析：" +
+      (r.popplerReady
+        ? '<span style="color:var(--ok);">已就绪</span>'
+        : '<span style="color:var(--warn);">缺失（见下方修复方式）</span>') +
+      " · Orca AI：" +
+      (r.orcaReady ? '<span style="color:var(--ok);">已连接</span>' : "未启动（离线写作不受影响）");
+
+    $("envCapabilitiesList").innerHTML = (r.capabilities || [])
+      .map((cap) => {
+        const col =
+          cap.status === "ready"
+            ? "var(--ok)"
+            : cap.status === "missing"
+              ? "var(--err)"
+              : cap.status === "degraded"
+                ? "var(--warn)"
+                : "var(--accent)";
+        const badge =
+          cap.status === "ready"
+            ? "✓ 就绪"
+            : cap.status === "missing"
+              ? "✕ 缺失"
+              : cap.status === "degraded"
+                ? "⚠ 部分受限"
+                : "○ 可选未启用";
+        return (
+          '<div class="hub-section" style="padding:10px 13px;border-left:3px solid ' +
+          col +
+          ';display:flex;flex-direction:column;gap:5px;">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+          '<strong style="font-size:13px;color:var(--text);">' +
+          escapeHtml(cap.title) +
+          "</strong>" +
+          '<span class="fr-cat-pill" style="color:' +
+          col +
+          ';font-weight:700;">' +
+          badge +
+          "</span>" +
+          "</div>" +
+          '<div style="font-size:12.5px;color:var(--text-2);">' +
+          escapeHtml(cap.summary) +
+          "</div>" +
+          (cap.affectedFeatures?.length
+            ? '<div style="font-size:12px;color:var(--warn);"><b>受影响功能</b>：' +
+              escapeHtml(cap.affectedFeatures.join("、")) +
+              "</div>"
+            : "") +
+          '<div style="font-size:11.5px;color:var(--muted);"><b>不受影响</b>：' +
+          escapeHtml(cap.unaffectedNote) +
+          "</div>" +
+          (cap.remediation
+            ? '<div style="font-size:12px;padding:6px 9px;border-radius:6px;background:var(--bg);border:1px solid var(--border);color:var(--text);"><b>修复方式</b>：' +
+              escapeHtml(cap.remediation) +
+              "</div>"
+            : "") +
+          "</div>"
+        );
+      })
+      .join("");
+  } catch (err) {
+    $("envSummaryBanner").textContent = "检测出错：" + (err.message || String(err));
+    $("envCapabilitiesList").innerHTML = "";
+  }
+}
+
+async function createAndOpenStarterPaper(lang, mode = "current") {
+  if (!(await guardDraft())) return;
+  try {
+    const res = await fetch("/api/workspaces/create-starter", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lang, mode }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      if (res.status === 409 && mode === "current") {
+        return createAndOpenStarterPaper(lang, "new_workspace");
+      }
+      throw Error(data.error || "创建示例失败");
+    }
+    if (data.recommendedEngine) {
+      $("engineSelect").value = data.recommendedEngine;
+    }
+    $("wsModal")?.classList.remove("open");
+    if (mode === "new_workspace" && data.store) {
+      store = data.store;
+      client.start(store);
+      renderWorkspaceSelect();
+      await loadInfo(true);
+    } else {
+      await loadInfo(false);
+    }
+    await openFile("main.tex", "paper");
+    showToast(
+      (lang === "zh" ? "已创建中文示例论文（已切换 XeLaTeX）" : "已创建英文示例论文") +
+        "，按 Ctrl+Enter 即可直接离线编译 PDF",
+      "ok",
+      3800,
+    );
+  } catch (err) {
+    showToast("创建示例未完成：" + (err.message || String(err)), "err", 4500);
+  }
+}
+
+$("envCloseBtn").onclick = () => $("envCheckModal").classList.remove("open");
+$("envRecheckBtn").onclick = openEnvironmentSelfCheckModal;
+$("starterEnvBtn").onclick = openEnvironmentSelfCheckModal;
+$("wsEnvCheckBtn").onclick = openEnvironmentSelfCheckModal;
+$("starterOpenWsBtn").onclick = () => $("manageWsBtn").click();
+$("starterEnBtn").onclick = () => createAndOpenStarterPaper("en", "current");
+$("starterZhBtn").onclick = () => createAndOpenStarterPaper("zh", "current");
+$("wsStarterEnBtn").onclick = () => createAndOpenStarterPaper("en", "new_workspace");
+$("wsStarterZhBtn").onclick = () => createAndOpenStarterPaper("zh", "new_workspace");
 
 let openNumber = 0;
 async function openFile(relPath, scope = "paper") {
@@ -207,20 +344,92 @@ function openPdf(relPath, switchTab = true) {
   renderLists();
 }
 
-async function compileCurrent(currentFile = false) {
-  const target = currentFile
-    ? state.activeScope === "paper"
-      ? state.activeFile
-      : ""
-    : pickDefaultEntryTex();
-  if (!/\.tex$/i.test(target)) {
-    showToast("请先指定可编译的 TeX 主稿", "err");
+function syncStalePdfBanner() {
+  const banner = $("pdfStaleBanner");
+  if (!banner) return;
+  const p = state.pipeline;
+  if (!p.previewStale) {
+    banner.hidden = true;
     return;
   }
+  banner.hidden = false;
+  $("pdfStaleText").textContent =
+    p.staleReason || "⚠ 当前预览为旧版 PDF（最新修改尚未通过编译，保留上次成功编译版本）";
+  const undoBtn = $("pdfStaleUndoBtn");
+  if (undoBtn) {
+    undoBtn.hidden = !p.lastBatchBackupId;
+  }
+}
+
+function jumpToFirstCompileError() {
+  layout.logsExpanded = true;
+  applyLayout();
+  const loc = state.pipeline.firstErrorLoc;
+  if (loc && loc.file && typeof jumpToTexSnippet === "function") {
+    void jumpToTexSnippet(loc.file, "", Number(loc.line) || 1);
+  } else {
+    $("logs")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+}
+
+async function undoLastAppliedBatch() {
+  const backupId = state.pipeline.lastBatchBackupId;
+  if (!backupId) return;
   if (!(await guardDraft())) return;
+  const undoBtn = $("pdfStaleUndoBtn");
+  if (undoBtn) undoBtn.disabled = true;
+  try {
+    const res = await fetch("/api/file/undo-batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ backupId }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw Error(data.error || "撤销本批修改失败");
+    state.pipeline.lastBatchBackupId = "";
+    if (typeof fullReviewState === "object" && fullReviewState) {
+      if (
+        Array.isArray(fullReviewState.lastBatchAppliedItems) &&
+        fullReviewState.lastBatchAppliedItems.length
+      ) {
+        const restoredIds = new Set(fullReviewState.lastBatchAppliedItems.map((it) => it.id));
+        fullReviewState.appliedHistory = fullReviewState.appliedHistory.filter(
+          (it) => !restoredIds.has(it.id),
+        );
+        const returned = fullReviewState.lastBatchAppliedItems.map((it) => ({
+          ...it,
+          decision: "skip",
+          version: data.versions?.[it.targetTexFile] || it.version,
+        }));
+        fullReviewState.items = [...returned, ...fullReviewState.items];
+        fullReviewState.lastBatchAppliedItems = [];
+      }
+      fullReviewState.lastWriteOutcome = null;
+    }
+    await loadInfo(false);
+    const firstRestored = (data.restoredFiles || [])[0];
+    if (firstRestored) await openFile(firstRestored, "paper");
+    await compileCurrent(false);
+    if (typeof renderFullReviewList === "function") renderFullReviewList();
+    if (typeof scheduleSnapshotSave === "function") scheduleSnapshotSave();
+    showToast("已撤销本批修改并恢复原稿", "ok", 3800);
+  } catch (err) {
+    showToast("撤销失败：" + (err.message || String(err)), "err", 5000);
+  } finally {
+    if (undoBtn) undoBtn.disabled = false;
+    syncStalePdfBanner();
+  }
+}
+
+$("pdfStaleErrorBtn").onclick = jumpToFirstCompileError;
+$("pdfStaleRetryBtn").onclick = () => compileCurrent(false);
+$("pdfStaleUndoBtn").onclick = undoLastAppliedBatch;
+
+async function executeCompileAndSyncUi(target, options = {}) {
+  const { currentFile = false, silentToast = false, writeSummary = null } = options;
   $("compileFileBtn").disabled = true;
   $("compileBtn").disabled = true;
-  setStatus("编译中 " + target + "...");
+  setStatus(writeSummary ? "已写入修改，正在编译 " + target + "..." : "编译中 " + target + "...");
   $("logSummaryText").textContent =
     "◌ 正在运行 latexmk (" + $("engineSelect").value + ") 编译 " + target + "...";
   $("logs").innerHTML =
@@ -236,11 +445,47 @@ async function compileCurrent(currentFile = false) {
     const errs = result.errors || [result.error || "未返回编译日志"];
     const warns = result.warnings || [];
     const lines = [];
+    state.pipeline.firstErrorLoc = null;
 
     if (result.success) {
-      lines.push('<div class="log-ok">✓ 编译成功：' + escapeHtml(result.pdfPath || "") + "</div>");
-      $("logSummaryText").textContent =
-        "✓ 编译通过 · " + target + (warns.length ? " (" + warns.length + " 条警告，点击查看)" : " · 0 错误");
+      const missingCount = Number(result.missingCharacters?.count || 0);
+      const nonDeliverable = result.deliverable === false || missingCount > 0;
+      state.pipeline.compile = nonDeliverable && missingCount > 0 ? "missing_glyphs" : "ok";
+      state.pipeline.previewStale = false;
+      state.pipeline.staleReason = "";
+      state.pipeline.lastCompiledVersion = result.sourceVersion || "";
+      syncStalePdfBanner();
+
+      if (typeof fullReviewState === "object" && fullReviewState?.lastWriteOutcome?.previewStale) {
+        fullReviewState.lastWriteOutcome.compileOk = true;
+        fullReviewState.lastWriteOutcome.deliverable = !nonDeliverable;
+        fullReviewState.lastWriteOutcome.previewStale = false;
+        if (typeof renderFullReviewList === "function") renderFullReviewList();
+      }
+
+      if (nonDeliverable && missingCount > 0) {
+        lines.push(
+          '<div class="log-warn">⚠ 已生成预览 PDF，但存在 ' +
+            missingCount +
+            " 处缺字（不可直接交付）：" +
+            escapeHtml(result.pdfPath || "") +
+            "</div>",
+        );
+        $("logSummaryText").textContent =
+          "⚠ 编译含缺字（不可交付） · " +
+          target +
+          " · 缺字 " +
+          missingCount +
+          " 处（" +
+          warns.length +
+          " 条警告，点击查看）";
+      } else {
+        lines.push('<div class="log-ok">✓ 编译成功：' + escapeHtml(result.pdfPath || "") + "</div>");
+        $("logSummaryText").textContent =
+          "✓ 编译通过 · " +
+          target +
+          (warns.length ? " (" + warns.length + " 条警告，点击查看)" : " · 0 错误");
+      }
       if (result.generatedAt)
         lines.push(
           '<div class="log-ok">生成于 ' +
@@ -253,25 +498,57 @@ async function compileCurrent(currentFile = false) {
         /undefined (?:references|citations)|(?:Citation|Reference) .*undefined/i.test(w),
       );
       if (unresolved) $("logSummaryText").textContent += " · 仍有未解析的引用";
-      setStatus(unresolved ? "已生成 PDF，仍有未解析的引用" : "编译成功", unresolved ? "warn" : "ok");
-      showToast(
-        unresolved ? "PDF 已生成，请检查未解析引用" : "已生成 " + target.replace(/\.tex$/i, ".pdf"),
-        unresolved ? "warn" : "ok",
-        3500,
-      );
+      if (nonDeliverable && missingCount > 0) {
+        setStatus("PDF 含 " + missingCount + " 处字体缺字，不可直接交付", "warn");
+        if (!silentToast) {
+          showToast(
+            "检测到 " + missingCount + " 处字体缺字（不可直接交付），请查看日志中的字体与文档类建议",
+            "warn",
+            5000,
+          );
+        }
+        layout.logsExpanded = true;
+        applyLayout();
+      } else {
+        setStatus(
+          writeSummary
+            ? "已写入 · 编译通过 · PDF 预览已更新"
+            : unresolved
+              ? "已生成 PDF，仍有未解析的引用"
+              : "编译成功",
+          unresolved ? "warn" : "ok",
+        );
+        if (!silentToast) {
+          showToast(
+            unresolved ? "PDF 已生成，请检查未解析引用" : "已生成 " + target.replace(/\.tex$/i, ".pdf"),
+            unresolved ? "warn" : "ok",
+            3500,
+          );
+        }
+      }
     } else {
+      state.pipeline.compile = "failed";
+      state.pipeline.previewStale = true;
+      const previous = result.previousPdfPath ? "预览为旧版（当前 PDF 是上次成功版本）" : "没有本轮 PDF";
+      state.pipeline.staleReason = writeSummary
+        ? "⚠ 已写入修改，但编译失败（" + errs.length + " 处错误），当前预览为旧版 PDF"
+        : "⚠ 编译失败（" + errs.length + " 处错误），" + previous;
+      syncStalePdfBanner();
+
       lines.push('<div class="log-err">✕ 编译失败（共 ' + errs.length + " 处错误）</div>");
-      $("logSummaryText").textContent = "✕ 编译失败 · " + errs.length + " 处错误（已展开详情）";
-      const previous = result.previousPdfPath ? "当前 PDF 是上次成功版本" : "没有本轮 PDF";
+      $("logSummaryText").textContent =
+        "✕ 编译失败 · " + target + " · " + errs.length + " 处错误（已展开详情） · " + previous;
       lines.push('<div class="log-warn">' + previous + "</div>");
-      $("logSummaryText").textContent += " · " + previous;
-      setStatus("编译失败 · " + previous, "err");
-      showToast("LaTeX 编译存在错误，请查看底部日志", "err");
+      setStatus(writeSummary ? "已写入，编译失败，预览为旧版" : "编译失败 · " + previous, "err");
+      if (!silentToast) {
+        showToast("LaTeX 编译存在错误，请查看底部日志", "err");
+      }
       layout.logsExpanded = true;
       applyLayout();
     }
     for (const err of errs) {
       const where = diagnosticLocation(err, target, state.texFiles, state.workspace.paperDir);
+      if (where && !state.pipeline.firstErrorLoc) state.pipeline.firstErrorLoc = where;
       const link = where
         ? '<button type="button" class="mini-btn" data-log-file="' +
           escapeHtml(where.file) +
@@ -296,11 +573,32 @@ async function compileCurrent(currentFile = false) {
     if (result.success && state.pdfFiles.includes(expectedPdf)) {
       openPdf(expectedPdf, true);
     }
+    return result;
   } catch (err) {
-    setStatus("编译异常", "err");
-    showToast("编译请求失败：" + String(err), "err");
+    state.pipeline.compile = "failed";
+    state.pipeline.previewStale = true;
+    state.pipeline.staleReason = "⚠ 编译请求中断或异常，当前预览仍为旧版 PDF";
+    syncStalePdfBanner();
+    $("logSummaryText").textContent = "✕ 编译请求失败 · " + target + " · 预览为旧版";
+    setStatus(writeSummary ? "已写入，编译失败，预览为旧版" : "编译异常", "err");
+    if (!silentToast) showToast("编译请求失败：" + String(err), "err");
+    return { success: false, errors: [String(err)], warnings: [] };
   } finally {
     $("compileBtn").disabled = false;
     $("compileFileBtn").disabled = false;
   }
+}
+
+async function compileCurrent(currentFile = false) {
+  const target = currentFile
+    ? state.activeScope === "paper"
+      ? state.activeFile
+      : ""
+    : pickDefaultEntryTex();
+  if (!/\.tex$/i.test(target)) {
+    showToast("请先指定可编译的 TeX 主稿", "err");
+    return;
+  }
+  if (!(await guardDraft())) return;
+  return executeCompileAndSyncUi(target, { currentFile, silentToast: false });
 }

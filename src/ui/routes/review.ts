@@ -2,9 +2,10 @@ import type { SuggestionInput } from "../suggestionPrompt.js";
 import { makeSourceReader, selectSource, type SourceChoice } from "../suggestionSource.js";
 import { type RouteContext } from "./context.js";
 import { loadReviewDocuments } from "../reviewDocuments.js";
+import { analyzeFactChanges } from "../suggestionAlignment.js";
 import { AppError, resolveUnder, versionOf } from "../../lib/files.js";
 import { readRequestBody, sendJson } from "../httpBoundary.js";
-import { isManuscript } from "../paperTree.js";
+import { isManuscript, redactTexComments } from "../paperTree.js";
 import { existsSync } from "node:fs";
 import {
   askFullReviewFollowup,
@@ -60,6 +61,36 @@ function captureReviewContext(paperDir: string, expectedId: unknown, focus = "")
 
 export async function reviewRoute({ req, res, url, active }: RouteContext) {
   const { readSource, suggestionDocs } = makeSourceReader(active.paperDir);
+  if (req.method === "GET" && url.pathname === "/api/ai/review-scope-preview") {
+    const scopeMode = url.searchParams.get("scopeMode") === "all" ? "all" : "main";
+    const entryTex = (url.searchParams.get("entryTex") ?? "").trim();
+    const loaded = loadReviewDocuments(active.paperDir, scopeMode, entryTex);
+    const totalChars = loaded.texDocuments.reduce((sum, d) => sum + d.content.length, 0);
+    const samplePreview = loaded.texDocuments
+      .slice(0, 3)
+      .map((d) => `=== ${d.file} ===\n${d.content.slice(0, 900)}${d.content.length > 900 ? "\n…" : ""}`)
+      .join("\n\n");
+    sendJson(res, 200, {
+      ok: true,
+      scopeMode,
+      entryTex: loaded.entryTex,
+      paperDir: active.paperDir,
+      codeDir: active.codeDir || null,
+      source: loaded.source,
+      scopeVerified: loaded.scopeVerified,
+      verificationNote: loaded.scopeVerified
+        ? "已与最新成功编译记录 (.fls) 交叉核实实际参与编译的章节"
+        : "尚未检测到最新成功编译的 .fls 记录，当前按源码静态解析，建议先编译核实发送范围",
+      files: loaded.perFileStats,
+      excludedFiles: loaded.excludedFiles,
+      unreferencedFiles: loaded.unreferencedFiles,
+      missing: loaded.missing,
+      totalChars,
+      redactedCommentCount: loaded.redactedCommentCount,
+      samplePreview,
+    });
+    return;
+  }
   // --- Tier-1 Flash Translation (Scheduled + Deduplicated + Cached + Role-Routed) ---
   if (req.method === "POST" && url.pathname === "/api/ai/translate") {
     const body = await readRequestBody(req);
@@ -334,8 +365,16 @@ export async function reviewRoute({ req, res, url, active }: RouteContext) {
         : undefined;
     const runAsync = body.async === true;
 
-    const { texDocuments, missing, source } = loadReviewDocuments(active.paperDir, scopeMode, entryTex);
+    const { texDocuments, missing, source, excludedFiles, redactedCommentCount, scopeVerified } =
+      loadReviewDocuments(active.paperDir, scopeMode, entryTex);
+    const confidentialMode = body.confidentialMode === true;
     const reviewMode = body.reviewMode === "file" || body.reviewMode === "auto" ? body.reviewMode : "chunks";
+    if (confidentialMode && reviewMode === "chunks") {
+      throw new AppError(
+        422,
+        "保密模式下默认禁止源码分块群发，请切换为「智能审阅」或「仅读文件」，或关闭保密模式",
+      );
+    }
     const targetFiles = texDocuments.map((d) => [d.file, d.version]);
     const review = captureReviewContext(active.paperDir, body.journalId);
     const { task, promise } = taskScheduler.enqueue({
@@ -347,6 +386,7 @@ export async function reviewRoute({ req, res, url, active }: RouteContext) {
       dedupKey: makePromptCacheKey([
         "full-review",
         reviewMode,
+        String(confidentialMode),
         String(body.forceFullContext === true),
         active.id,
         active.binding,
@@ -366,6 +406,7 @@ export async function reviewRoute({ req, res, url, active }: RouteContext) {
         review.check();
         const reviewResult = await generateFullPaperReview({
           reviewMode,
+          confidentialMode,
           onSession: (sessionId, agent) => updateMeta({ sessionId, agent }),
           workspaceBinding: active.binding,
           forceFullContext: body.forceFullContext === true,
@@ -388,7 +429,13 @@ export async function reviewRoute({ req, res, url, active }: RouteContext) {
           completionTokens: reviewResult.completionTokens,
           savedTokens: reviewResult.savedTokens,
         });
-        return review.finish({ ...reviewResult, source });
+        return review.finish({
+          ...reviewResult,
+          source,
+          excludedFiles,
+          redactedCommentCount,
+          scopeVerified,
+        });
       },
     });
 
@@ -424,11 +471,12 @@ export async function reviewRoute({ req, res, url, active }: RouteContext) {
     if (!isManuscript(targetTexFile) || !existsSync(abs)) throw new AppError(404, "批注目标文件不存在");
     const data = readSource(abs),
       version = versionOf(data),
-      raw = data.replace(/\r\n?/g, "\n");
-    const hit = raw.indexOf(originalLatex.replace(/\r\n?/g, "\n"));
+      raw = redactTexComments(data.replace(/\r\n?/g, "\n")).text;
+    const normOrig = originalLatex.replace(/\r\n?/g, "\n");
+    const hit = raw.indexOf(normOrig);
     if (hit < 0 || (body.version && body.version !== version))
       throw new AppError(409, "批注对应的原文已变化，请刷新审阅建议");
-    const surroundingTexContext = raw.slice(Math.max(0, hit - 550), hit + originalLatex.length + 550);
+    const surroundingTexContext = raw.slice(Math.max(0, hit - 550), hit + normOrig.length + 550);
 
     const review = captureReviewContext(
       active.paperDir,
@@ -468,7 +516,14 @@ export async function reviewRoute({ req, res, url, active }: RouteContext) {
     });
 
     const iterated = await promise;
-    sendJson(res, 200, { ok: true, taskId: task.id, ...iterated, version });
+    const iterFact = analyzeFactChanges(originalLatex, iterated.proposedLatex || "");
+    sendJson(res, 200, {
+      ok: true,
+      taskId: task.id,
+      ...iterated,
+      ...(iterFact.reasons.length ? { factWarnings: iterFact.reasons } : {}),
+      version,
+    });
     return;
   }
 
@@ -499,7 +554,7 @@ export async function reviewRoute({ req, res, url, active }: RouteContext) {
       if (!isManuscript(targetTexFile) || !existsSync(abs)) throw new AppError(404, "批注目标文件不存在");
       const data = readSource(abs),
         version = versionOf(data),
-        raw = data.replace(/\r\n?/g, "\n");
+        raw = redactTexComments(data.replace(/\r\n?/g, "\n")).text;
       const hit = raw.indexOf(originalLatex);
       if (hit < 0 || !originalLatex || (it.version && it.version !== version))
         throw new AppError(409, "批注对应的原文已变化，请刷新审阅建议");

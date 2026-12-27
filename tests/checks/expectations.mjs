@@ -13,6 +13,7 @@ export function evaluate({
   figure,
   templates,
   extended,
+  p2,
   lifecycle,
   http: h,
   sched: s,
@@ -104,6 +105,15 @@ export function evaluate({
       a.offline_counts.unparsedCount === 1,
     "断网时应区别于未找到文献",
   );
+  expect(
+    "REF-STATUS-A07",
+    a.bib_status_a07 &&
+      a.bib_status_a07.retractedCaught &&
+      a.bib_status_a07.venueConflictSeparated &&
+      a.bib_status_a07.retractedUpgradeBlocked &&
+      a.bib_status_a07.offlinePreservesRetraction,
+    "题录匹配与撤稿/刊名冲突分离，正式版撤稿拦截直接升级，断网标为未知且不覆盖既有撤稿记录",
+  );
   expect("REF7", !a.arxiv_fixture.year, "日期缺失时不应擅自填写年份");
   expect(
     "REF8",
@@ -125,6 +135,16 @@ export function evaluate({
     "未指定舍入精度时保留原值",
   );
   expect("TAB5", a.table_scientific.rows[2]?.includes("\\textbf{1e-2}"), "应完整解析科学计数法后排序");
+  expect(
+    "TAB-GUARDS-A03",
+    a.table_guards_a03 &&
+      a.table_guards_a03.uncertaintyUnranked &&
+      a.table_guards_a03.idPreserved &&
+      a.table_guards_a03.mdRowsKept &&
+      a.table_guards_a03.tieWarned &&
+      a.table_guards_a03.dupJsonCaught,
+    "带误差混合单位停排、标识列保留前导零、Markdown 缺失行不丢失、舍入并列有提示、JSON 重复键报错定位",
+  );
   expect(
     "FIG1",
     a.figrefs.found.length === 1 && a.figrefs.found[0] === "fig:a",
@@ -192,6 +212,11 @@ export function evaluate({
     "同名上传应避免无提示覆盖",
   );
   expect(
+    "EDIT-UNDO-A01",
+    h.undo_batch && h.undo_batch.applied && h.undo_batch.reverted && h.undo_batch.conflictProtected,
+    "批次写入返回备份标识并支持一键撤销，后续人工修改后禁止覆盖",
+  );
+  expect(
     "RUN1",
     h.failed_compile.compile === false && h.failed_compile.status === "failed",
     "编译失败应在调度器中显示失败",
@@ -203,6 +228,19 @@ export function evaluate({
   );
   expect("WAIT-RESUME", h.wait_resume, "等待到期只续等原请求");
   expect("REVIEW-FILE", h.file_modes, "智能模式读文件失败回退，强制文件模式拒绝伪造回执并清理");
+  expect(
+    "REVIEW-PRIVACY-A06",
+    h.review_privacy_a06 &&
+      JSON.stringify(h.review_privacy_a06.previewFiles) === JSON.stringify(["main.tex", "public.tex"]) &&
+      JSON.stringify(h.review_privacy_a06.previewExcluded) === JSON.stringify(["excluded.tex"]) &&
+      h.review_privacy_a06.previewUnverifiedWarned &&
+      h.review_privacy_a06.previewRedactedCount === 2 &&
+      h.review_privacy_a06.confNoFallback &&
+      h.review_privacy_a06.allPathsSucceeded &&
+      h.review_privacy_a06.noSecretsLeaked &&
+      h.review_privacy_a06.escapedPercentKept,
+    "审阅前展示发送范围与未核实提示，快照/分块/增量/追问/迭代均排除 includeonly 外章节与私有注释，保密模式禁止回退分块重发",
+  );
   expect("REV1", h.review_short.hasEnd, "主稿审阅应包含普通子文件");
   expect("REV2", h.review_short.hasDiffusion, "包含 diff 字母的正常章节应参与审阅");
   expect(
@@ -234,6 +272,20 @@ export function evaluate({
   expect("FIG2", s.jsx_literal.jsxCode.includes("let x => y"), "脚本转换应保留图中的原始标签文字");
   if (t) {
     expect("TEX1", t.compile_pdf.ok && t.compile_xelatex.ok, "基础 pdfLaTeX 和 XeLaTeX 应编译成功");
+    expect(
+      "TEX-CJK-A10",
+      t.cjk_missing &&
+        t.cjk_missing.plainSuccess &&
+        t.cjk_missing.plainDeliverable === false &&
+        t.cjk_missing.plainMissingCount === 15 &&
+        t.cjk_missing.plainWarnings.length === 1 &&
+        t.cjk_missing.plainHasSuggestion &&
+        t.cjk_missing.controlSuccess &&
+        t.cjk_missing.controlDeliverable === true &&
+        t.cjk_missing.controlMissingCount === 0 &&
+        t.cjk_missing.controlWarnings.length === 0,
+      "中文缺字合并告警并给出字体与文档类建议、禁止标为可交付，ctex 对照样例无警示",
+    );
     expect(
       "TEX2",
       t.preview?.pages === 1 && t.preview?.words > 0 && t.preview?.pngSize > 0,
@@ -285,6 +337,105 @@ export function evaluate({
       "按函数注释限定的文本恢复不应回退插图",
     );
     expect("DIFF1", t.diff_collision.v2Protected, "差异输出不得覆盖输入文件");
+    expect(
+      "TEX-TABLES-B07",
+      t.two_tables_b07 &&
+        t.two_tables_b07.compiled &&
+        t.two_tables_b07.label1 === "tab:comparison" &&
+        t.two_tables_b07.label2 === "tab:comparison-2" &&
+        t.two_tables_b07.booktabsCount === 1 &&
+        t.two_tables_b07.graphicxCount === 1,
+      "新建纯 article 连插两张表自动补齐宏包且不重复、标签唯一并可正常编译",
+    );
+    expect(
+      "TEX-PLOT-B08",
+      t.plot_compile_b08 && t.plot_compile_b08.compiled && t.plot_compile_b08.pdfExists,
+      "无 Illustrator 生成的本地可复现矢量图 PDF 可直接在 LaTeX 中编译通过",
+    );
+    expect(
+      "TEX-FIG-CHECK-B10",
+      t.fig_check_b10 &&
+        t.fig_check_b10.unconfirmedStatus === "pending_confirmation" &&
+        t.fig_check_b10.placementsInitial?.length === 2 &&
+        t.fig_check_b10.placementsInitial[0].page === 1 &&
+        t.fig_check_b10.placementsInitial[0].panelId === "1a" &&
+        t.fig_check_b10.placementsInitial[0].ppi === 406 &&
+        t.fig_check_b10.placementsInitial[1].page === 1 &&
+        t.fig_check_b10.placementsInitial[1].panelId === "1b" &&
+        t.fig_check_b10.placementsInitial[1].ppi === 102 &&
+        JSON.stringify(t.fig_check_b10.photoStatuses) === JSON.stringify(["pass", "low_ppi"]) &&
+        t.fig_check_b10.lineArtSmallStatus === "low_ppi" &&
+        t.fig_check_b10.rescaledLargePpi >= 335 &&
+        t.fig_check_b10.rescaledOverall === "pass" &&
+        t.fig_check_b10.fontsEmbedded,
+      "成稿 PDF 准确识别 400px 样例 406 与 102 ppi 并定位到页与子图 1a/1b，人工确认图种后套用对应阈值，缩放后复算通过并核验内嵌字体",
+    );
+    expect(
+      "TEX-PREFLIGHT-B12",
+      t.preflight_pdf_b12 &&
+        t.preflight_pdf_b12.unclearAllPassed === false &&
+        t.preflight_pdf_b12.unclearBoundary === "unclear" &&
+        t.preflight_pdf_b12.noTemplateAllPassed === false &&
+        t.preflight_pdf_b12.noTemplateVerdict !== "ready_to_submit" &&
+        t.preflight_pdf_b12.cleanAllPassed === true &&
+        t.preflight_pdf_b12.cleanVerdict === "ready_to_submit" &&
+        t.preflight_pdf_b12.cleanBoundary === "exact" &&
+        t.preflight_pdf_b12.cleanMainPages === 1 &&
+        t.preflight_pdf_b12.cleanRefPages === 1,
+      "当届模板未加载或正文/文献页边界不清时均拒绝判定全通过，加载当届样式且边界清晰时实测正文与文献页数核查通过",
+    );
+    expect(
+      "TEX-BUNDLE-B13",
+      t.bundle_cleanroom_b13 &&
+        t.bundle_cleanroom_b13.bodyLeakCaught &&
+        t.bundle_cleanroom_b13.bundleDeliverable &&
+        t.bundle_cleanroom_b13.manifestExists &&
+        t.bundle_cleanroom_b13.noPrivateShipped &&
+        t.bundle_cleanroom_b13.commentStripped &&
+        t.bundle_cleanroom_b13.hasBblInPkg &&
+        t.bundle_cleanroom_b13.hasFigInPkg &&
+        t.bundle_cleanroom_b13.origRemoved &&
+        t.bundle_cleanroom_b13.rebuiltAfterOrigRemoved,
+      "匿名交付包检出 PDF 正文假名泄漏、剥离私有注释且隔离参考库/备份/私有笔记，彻底删除原目录后在新位置独立编译通过",
+    );
+    expect(
+      "TEX-REVISION-B15",
+      t.revision_triplet_b15 &&
+        t.revision_triplet_b15.initialPdfPage === 1 &&
+        t.revision_triplet_b15.staleAfterPageShift === true &&
+        t.revision_triplet_b15.sameSnapshotHash === true &&
+        t.revision_triplet_b15.allThreePdfsCompiled === true &&
+        t.revision_triplet_b15.responseCitesPage2 === true,
+      "PDF 跨页重排使旧页码失效并阻断过期导出，重新同步后从同一冻结快照编译生成清稿、标记稿与点对点回复信三份 PDF",
+    );
+    expect(
+      "TEX-EVIDENCE-B11",
+      t.evidence_pdf_b11 &&
+        t.evidence_pdf_b11.pageCount === 2 &&
+        t.evidence_pdf_b11.page2HasTable2 === true &&
+        t.evidence_pdf_b11.openPage2UrlOk === true &&
+        t.evidence_pdf_b11.supportedBeforeReplace === true &&
+        t.evidence_pdf_b11.reReviewAfterReplace === true,
+      "真实参考库两页 PDF 自动识别第 2 页原文与 Table 2、支持按 #page=2 打开原页，替换 PDF 后即时标记为需复核",
+    );
+    expect(
+      "TEX-SPARSE-COL-B16",
+      t.sparse_col_b16 &&
+        t.sparse_col_b16.layoutKind === "sparse_two_column" &&
+        t.sparse_col_b16.leftBeforeRight === true &&
+        t.sparse_col_b16.headingLocated === true &&
+        t.sparse_col_b16.allBodyMatched === true,
+      "真实双栏编译样例在右栏仅两句短文时识别为稀疏双栏并左栏优先，且章节标题与全部正文句均可唯一定位",
+    );
+    expect(
+      "TEX-PROOF-PDF-C08",
+      t.proof_pdf_c08 &&
+        t.proof_pdf_c08.droppedMinusCaught === true &&
+        t.proof_pdf_c08.legendSwapCaught === true &&
+        t.proof_pdf_c08.authorOrderCaught === true &&
+        t.proof_pdf_c08.noAutoReply === true,
+      "真实编译的录用稿 PDF 与出版社校样 PDF 并排比对，检出负号丢失、图例换位与作者顺序变化并禁止自动对外回复",
+    );
   }
   if (m) {
     expect("DIFF3", m.git_tree_19.success, "19 个源文件的 Git 差异成功生成");
@@ -413,6 +564,92 @@ export function evaluate({
       "模态框聚焦、Tab、Escape 与焦点恢复，状态可朗读",
     );
     expect(
+      "UI-TAB-A09",
+      u.editor_tab &&
+        u.editor_tab.indented &&
+        u.editor_tab.outdented &&
+        u.editor_tab.singleUndo &&
+        u.editor_tab.imeProtected &&
+        u.editor_tab.escapedEditor &&
+        u.editor_tab.reachedCompile,
+      "多行选区 Tab/Shift+Tab 缩进保留正文、支持一步撤销、输入法保护及纯键盘退出至编译按钮",
+    );
+    expect(
+      "UI-FLOAT-REVIEW-UX",
+      e.float_review_ux &&
+        e.float_review_ux.defaultDocked &&
+        e.float_review_ux.floatedWide &&
+        e.float_review_ux.redocked &&
+        e.float_review_ux.unifiedReviseOnly &&
+        e.float_review_ux.keptOnChatAndToggleable &&
+        e.float_review_ux.popoverAndYellowHuman &&
+        e.float_review_ux.collapsibleAndSplitDiff,
+      "助手窗默认停靠且支持自由浮动并排对照，顶部审阅配置可折叠，选词合并为单一修改入口，评论标记同意不自动跳下一条，真人修改用黄色高亮与 Agent 区分",
+    );
+    expect(
+      "UI-WORKSPACE-MODES-B02",
+      e.workspace_modes_b02 &&
+        e.workspace_modes_b02.noOverflow &&
+        e.workspace_modes_b02.editor1366Ge560 &&
+        e.workspace_modes_b02.editor1101Expanded &&
+        e.workspace_modes_b02.full1440FourCols &&
+        e.workspace_modes_b02.fullRecoveredAt1366 &&
+        e.workspace_modes_b02.preservedState &&
+        e.workspace_modes_b02.commandPaletteAndRecent,
+      "1101/1366/1440/390 视口无溢出，1366 默认编辑区 >= 560px，切模式保留草稿/选区/滚动，四栏可恢复，Ctrl+K 支持命令搜索与最近任务",
+    );
+    expect(
+      "UI-REVIEW-QUEUE-B04",
+      e.review_queue_b04 &&
+        e.review_queue_b04.filtersOk &&
+        e.review_queue_b04.targetBarShown &&
+        e.review_queue_b04.regenAndFailedIterNoWrite &&
+        e.review_queue_b04.previewAndCancelNoWrite &&
+        e.review_queue_b04.doubleClickSingleWrite,
+      "审阅队列支持按风险/章节/理由筛选，再生成与快捷键及失败迭代零写盘，批量写入前展示目标文件与差异预演，取消与重复点击不发生二次写入",
+    );
+    expect(
+      "UI-SUBMISSION-WORKBENCH",
+      e.submission_workbench_p1c &&
+        e.submission_workbench_p1c.preflightRendered &&
+        e.submission_workbench_p1c.bundleRendered &&
+        e.submission_workbench_p1c.aiStartedUnselected &&
+        e.submission_workbench_p1c.extToolAndConfirmOk &&
+        e.submission_workbench_p1c.splitAndHalfBlocked,
+      "顶部投稿模式直达投稿与返修工作台，支持可解释合规核查、构建清单预检、外部 AI 补登记与作者确认、决定信双问题自动拆分及半答拦截",
+    );
+    expect(
+      "UI-WRITING-SUBMISSION-AI-P1D",
+      e.writing_submission_ai_p1d &&
+        e.writing_submission_ai_p1d.writingBarAndWidthOk &&
+        e.writing_submission_ai_p1d.b11EvidencePanelVisible &&
+        e.writing_submission_ai_p1d.submissionRoleBarVisible &&
+        e.writing_submission_ai_p1d.tmiSingleBlindUnchecked &&
+        e.writing_submission_ai_p1d.cvprDoubleBlindChecked &&
+        e.writing_submission_ai_p1d.aiDraftAndSaveCoverOk,
+      "写作模式展示快捷工具条与实时字数且保留 >=560px 编辑区，可一键直达 B11 原文证据面板；投稿模式具备内联 Agent 调度栏、按单/双盲刊自动切换匿名包默认状态，并支持 Agent 起草附信后安全写入文件",
+    );
+    expect(
+      "UI-PERF-B16",
+      e.perf_b16 &&
+        e.perf_b16.gutterSynced === true &&
+        e.perf_b16.singleChar?.n === 20 &&
+        e.perf_b16.fullReplace?.n === 7 &&
+        e.perf_b16.singleChar.medianMs < 80 &&
+        e.perf_b16.fullReplace.medianMs < 250,
+      "5,000 行长稿分开实测单字输入与整篇替换的中位数、P95 与最大值，行号与视口窗口增量同步准确",
+    );
+    expect(
+      "UI-P2-WORKBENCH",
+      e.p2_workbench &&
+        e.p2_workbench.zoteroOk &&
+        e.p2_workbench.checklistOk &&
+        e.p2_workbench.collabOk &&
+        e.p2_workbench.venuesOk &&
+        e.p2_workbench.proofAndArchiveOk,
+      "学术工具箱扩展生态 P2 面板端到端可用：Zotero 离线 CSL-JSON 对照、CLAIM 检查表按研究类型隔离加载、离线合作者审阅包导出、多刊选刊转投比较、校样负号/作者顺序核查及只读归档",
+    );
+    expect(
       "UI12",
       e.cancel_conflict[2] === "Version from client" && e.cancel_conflict[4].includes("dirty"),
       "取消合并时留在原文件且保留草稿",
@@ -475,6 +712,7 @@ export function evaluate({
     "FIG17",
     "FIG18",
     "FIG19",
+    "FIG20",
   ])
     expect(id, figure[id]?.pass, figure[id]?.title || "Illustrator 操作验证");
   expect("LAUNCH1", h.launcher.reused && h.launcher.untouched, "同端口按指定目录复用工作台，支持中文和空格");
@@ -495,6 +733,7 @@ export function evaluate({
     ...pdfReadingOrder,
     ...pdfSource,
     ...extended,
+    ...p2,
     ...lifecycle,
   }))
     expect(id, item.pass, item.title + (item.error ? " " + item.error : ""));
@@ -547,6 +786,14 @@ export function evaluate({
   );
   expect("INDEX2", h.corpus_notice, "索引损坏时提醒、保护参考资料，并保留编辑器可用性。恢复后可重新计数");
   expect("TAB6", h.table_source, "TSV 末列为空时保留列数，拒绝重名列、冲突数据来源及缺失文件");
+  expect(
+    "TAB-BIND-A04",
+    h.table_file_binding_a04 &&
+      h.table_file_binding_a04.v1Matched &&
+      h.table_file_binding_a04.v2DetectedChange &&
+      h.table_file_binding_a04.removedDetected,
+    "数据文件生成三线表绑定文件版本摘要，外部修改与删除可即时识别并刷新首名",
+  );
   expect("HTTP-REGISTRY", h.externalChange, "工作区注册表被另一进程更新时立即拒绝旧绑定");
   expect("HTTP-DISK", h.boundary.unchanged, "参数校验失败时磁盘目录不变");
   const binding = h.targetBinding,

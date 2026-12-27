@@ -6,6 +6,8 @@ import { reviewRoute } from "./routes/review.js";
 import { figuresRoute } from "./routes/figures.js";
 import { settingsRoute } from "./routes/settings.js";
 import { libraryRoute } from "./routes/library.js";
+import { submissionRoute } from "./routes/submission.js";
+import { p2Route } from "./routes/p2.js";
 import { AppError } from "../lib/files.js";
 import { filesRoute } from "./routes/files.js";
 import {
@@ -52,6 +54,7 @@ import {
 } from "./configManager.js";
 import { countOrStripAllRevisionHighlights } from "./revisionHighlight.js";
 import { countCorpusItems } from "./referenceCorpus.js";
+import { inspectEnvironmentCapabilities, populateStarterFilesInDir } from "./envCheck.js";
 import { taskScheduler } from "./scheduler.js";
 import { loadTokenMetrics, resetTokenMetrics, TaskTier } from "./tokenOptimizer.js";
 
@@ -94,7 +97,17 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = validateEndpoint(req, res);
     if (req.method === "GET" && url.pathname === "/health") {
-      return sendJson(res, 200, { service: "paper-assistant", version: 2, buildId });
+      const hasActiveTask = taskScheduler
+        .listTasks({ includeResult: false })
+        .some((t) => ["queued", "running"].includes(t.status));
+      const idle = !hasActiveTask && [...busy.values()].every((n) => n === 0);
+      return sendJson(res, 200, {
+        service: "paper-assistant",
+        version: 2,
+        buildId,
+        idle,
+        pid: process.pid,
+      });
     }
     const asset = assets.get(url.pathname);
     if (req.method === "GET" && asset) {
@@ -138,6 +151,43 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && !url.pathname.startsWith("/api/workspaces/")) {
       busy.set(active.id, (busy.get(active.id) ?? 0) + 1);
       busyId = active.id;
+    }
+    if (req.method === "GET" && url.pathname === "/api/system/self-check") {
+      const report = await inspectEnvironmentCapabilities({
+        paperDir: active.paperDir,
+        checkOrca: () => listInstalledAgents(false),
+      });
+      return sendJson(res, 200, { ok: true, report });
+    }
+    if (req.method === "POST" && url.pathname === "/api/workspaces/create-starter") {
+      const body = await readRequestBody(req);
+      const lang = body.lang === "zh" ? "zh" : "en";
+      const mode = body.mode === "current" ? "current" : "new_workspace";
+      const created = populateStarterFilesInDir({
+        lang,
+        paperDir: mode === "current" ? active.paperDir : undefined,
+        createDedicatedWorkspaceDir: mode === "new_workspace",
+      });
+      if (mode === "new_workspace") {
+        const result = upsertWorkspace(store, {
+          name: created.workspaceName,
+          paperDir: created.paperDir,
+          mainTex: "main.tex",
+        });
+        store = result.data;
+        return sendJson(res, 200, {
+          ok: true,
+          ...created,
+          store: publicStore(store),
+          workspace: { ...result.workspace, binding: bindingFor(result.workspace) },
+        });
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        ...created,
+        store: publicStore(store, active.id),
+        workspace: active,
+      });
     }
     if (req.method === "POST" && url.pathname === "/api/workspaces/select") {
       const body = await readRequestBody(req);
@@ -428,6 +478,8 @@ const server = http.createServer(async (req, res) => {
       return await settingsRoute(ctx);
     if (url.pathname.startsWith("/api/corpora/") || url.pathname.startsWith("/api/tools/"))
       return await libraryRoute(ctx);
+    if (url.pathname.startsWith("/api/submission/")) return await submissionRoute(ctx);
+    if (url.pathname.startsWith("/api/p2/")) return await p2Route(ctx);
     // --- Open folder in OS file explorer ---
     if (req.method === "POST" && url.pathname === "/api/open-folder") {
       const body = await readRequestBody(req);
