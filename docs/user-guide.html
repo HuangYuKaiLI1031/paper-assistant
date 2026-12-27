@@ -424,7 +424,7 @@ We also record how often the two methods return the same images.
 <ul>
 <li><strong>核实是否使用</strong>时，看建议卡的「已参考写作风格」或审阅总评的「已附写作指南」以及样本篇数。仅绑定期刊不代表已经生成指南。</li>
 <li><strong>关闭开关</strong>后仍可看指南。审阅仍会按绑定期刊的本地要求进行，已有领域参考也可独立使用。</li>
-<li><strong>普通聊天、聊天页的「润色文稿」快捷指令、翻译、手动编辑</strong>不会自动附上这份期刊样本指南。希望应用指南时，从 PDF 的「润色」「修改」或专用「审阅」页进入。</li>
+<li><strong>普通聊天、聊天页的「润色文稿」快捷指令、翻译、手动编辑</strong>不会由工作台自动注入这份期刊样本指南。希望由工作台自动挑选并注入指南时，从 PDF 的「润色」「修改」或专用「审阅」页进入；若客户端已安装最新版 <code>latex-polish</code> 与 <code>paper-style-distill</code> 技能，Agent 在读取论文目录时也会主动参考 <code>corpora/profiles/</code> 或 <code>.paper-assistant/STYLE_GUIDE.md</code>。</li>
 </ul>
 <h3>全文与单篇精读</h3>
 <p>两类库都可「本地导入」PDF、TeX、Markdown 或纯文本。导入后点题名看详情，选择「已获全文」或「待补全文」筛选。仅有题录时可打开原文，通过「补传全文」选择自己有权使用的 PDF。手动导入也需符合筛选条件才会进入自动样本。</p>
@@ -834,7 +834,7 @@ Test-Path -LiteralPath $env:ORCA_CLI_COMMAND
 <p>只使用浏览器工作台可跳过本节。<strong>技能</strong>给客户端提供任务说明。<strong>MCP 服务</strong>通过标准输入输出提供可调用的工具。两者可以分别配置。</p>
 <ol>
 <li>在工具目录执行 <code>npm run build</code>。</li>
-<li>运行 <code>npm run install:orca -- --dry-run</code> 预览五个技能的安装计划。</li>
+<li>运行 <code>npm run install:orca -- --dry-run</code> 预览六个技能的安装计划。</li>
 <li>运行 <code>npm run install:orca</code>。安装器把技能放在 <code>~/.agents/skills/</code>，默认保留同名技能。如确需更新，用 <code>npm run install:orca -- --overwrite</code>，旧版会备份。项目规则见 <code>rules/AGENTS.md</code>，按项目需要手动采用。</li>
 <li>复制安装器最后打印的 MCP 配置，将 <code>paper-assistant</code> 条目添加到客户端现有的 <code>mcpServers</code> 中，保留其他服务。安装脚本只打印配置，仍需在客户端完成添加。仓库的 <code>mcp_config.json</code> 使用相对路径，适用于从仓库根目录启动的情况。</li>
 <li>在客户端重新加载配置，检查工具列表。可先用 <code>compile_latex</code> 编译前面的示例稿。手动运行 <code>npm start</code> 启动的是 stdio 服务，等待客户端消息时不会打开浏览器。网页入口请用 <code>npm run workbench</code>。</li>
@@ -873,7 +873,7 @@ Test-Path -LiteralPath $env:ORCA_CLI_COMMAND
 </tr>
 <tr>
 <td><code>illustrator_harmonize_style</code></td>
-<td>在副本上预览字体和配色</td>
+<td>在副本上统一字体字号（默认保留原图科研配色，可选配色与锁定序列颜色）</td>
 </tr>
 <tr>
 <td><code>illustrator_run_jsx</code></td>
@@ -886,7 +886,7 @@ Test-Path -LiteralPath $env:ORCA_CLI_COMMAND
 </tbody>
 </table></div>
 <p>需要发布预览的工具会先返回 <code>previewId</code> 与目标路径。确认内容并获得用户同意后，保留原必填参数，向同一工具传入 <code>publishPreviewId</code> 和 <code>approved=true</code>。</p>
-<p>五个技能为 <code>paper-team</code>、<code>paper-review</code>、<code>latex-polish</code>、<code>latex-build-fix</code> 和 <code>illustrator-figure</code>，分别用于协作、审阅、润色、排错和绘图。</p>
+<p>六个技能为 <code>paper-team</code>、<code>paper-review</code>、<code>paper-style-distill</code>、<code>latex-polish</code>、<code>latex-build-fix</code> 和 <code>illustrator-figure</code>，分别用于多 Agent 协作、独立审阅、参考论文风格提炼、学术润色、编译排错和矢量绘图。</p>
 <h2 id="shortcuts">快捷键速查</h2>
 <p>同一组合键在不同输入框里的动作不同。尤其留意光标所在的位置。</p>
 <div class="grid"><table>

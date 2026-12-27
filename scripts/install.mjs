@@ -10,7 +10,14 @@ const distEntry = path.join(repoRoot, "dist", "index.js").replace(/\\/g, "/");
 
 const globalAgentsSkillsDir = path.join(os.homedir(), ".agents", "skills");
 
-const skillNames = ["latex-polish", "latex-build-fix", "paper-team", "paper-review", "illustrator-figure"];
+const skillNames = [
+  "latex-polish",
+  "latex-build-fix",
+  "paper-team",
+  "paper-review",
+  "paper-style-distill",
+  "illustrator-figure",
+];
 
 const overwrite = process.argv.includes("--overwrite");
 const dryRun = process.argv.includes("--dry-run");

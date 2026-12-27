@@ -439,7 +439,7 @@ export function evaluate({
   }
   if (m) {
     expect("DIFF3", m.git_tree_19.success, "19 个源文件的 Git 差异成功生成");
-    expect("SKILL1", m.skills.installed.length === 5, "在隔离用户目录可安装五个技能");
+    expect("SKILL1", m.skills.installed.length === 6, "在隔离用户目录可安装六个技能");
     expect("SKILL2", m.skills.customizationsKept, "同名技能有本地修改时应默认保留");
     expect(
       "DIFF2",
@@ -464,8 +464,8 @@ export function evaluate({
   if (mcp)
     expect(
       "MCP3",
-      mcp.app.strictTypes && mcp.app.compatible && mcp.app.bounded,
-      "MCP 拒绝错误类型、缺项及过界结果数，兼容附带额外字段的旧版客户端",
+      mcp.app.strictTypes && mcp.app.compatible && mcp.app.bounded && mcp.app.colorLockSchema,
+      "MCP 拒绝错误类型、缺项及过界结果数，暴露插图配色序列锁定参数并兼容附带额外字段的旧版客户端",
     );
   expect(
     "REVIEW-JOURNAL",

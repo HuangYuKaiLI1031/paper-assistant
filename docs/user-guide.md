@@ -292,7 +292,7 @@ We also record how often the two methods return the same images.
 
 - **核实是否使用**时，看建议卡的「已参考写作风格」或审阅总评的「已附写作指南」以及样本篇数。仅绑定期刊不代表已经生成指南。
 - **关闭开关**后仍可看指南。审阅仍会按绑定期刊的本地要求进行，已有领域参考也可独立使用。
-- **普通聊天、聊天页的「润色文稿」快捷指令、翻译、手动编辑**不会自动附上这份期刊样本指南。希望应用指南时，从 PDF 的「润色」「修改」或专用「审阅」页进入。
+- **普通聊天、聊天页的「润色文稿」快捷指令、翻译、手动编辑**不会由工作台自动注入这份期刊样本指南。希望由工作台自动挑选并注入指南时，从 PDF 的「润色」「修改」或专用「审阅」页进入；若客户端已安装最新版 `latex-polish` 与 `paper-style-distill` 技能，Agent 在读取论文目录时也会主动参考 `corpora/profiles/` 或 `.paper-assistant/STYLE_GUIDE.md`。
 
 ### 全文与单篇精读
 
@@ -577,7 +577,7 @@ Test-Path -LiteralPath $env:ORCA_CLI_COMMAND
 只使用浏览器工作台可跳过本节。**技能**给客户端提供任务说明。**MCP 服务**通过标准输入输出提供可调用的工具。两者可以分别配置。
 
 1. 在工具目录执行 `npm run build`。
-2. 运行 `npm run install:orca -- --dry-run` 预览五个技能的安装计划。
+2. 运行 `npm run install:orca -- --dry-run` 预览六个技能的安装计划。
 3. 运行 `npm run install:orca`。安装器把技能放在 `~/.agents/skills/`，默认保留同名技能。如确需更新，用 `npm run install:orca -- --overwrite`，旧版会备份。项目规则见 [rules/AGENTS.md](../rules/AGENTS.md)，按项目需要手动采用。
 4. 复制安装器最后打印的 MCP 配置，将 `paper-assistant` 条目添加到客户端现有的 `mcpServers` 中，保留其他服务。安装脚本只打印配置，仍需在客户端完成添加。仓库的 [mcp_config.json](../mcp_config.json) 使用相对路径，适用于从仓库根目录启动的情况。
 5. 在客户端重新加载配置，检查工具列表。可先用 `compile_latex` 编译前面的示例稿。手动运行 `npm start` 启动的是 stdio 服务，等待客户端消息时不会打开浏览器。网页入口请用 `npm run workbench`。
@@ -590,13 +590,13 @@ Test-Path -LiteralPath $env:ORCA_CLI_COMMAND
 | `illustrator_inspect` | 查看 Illustrator 和当前文档状态 |
 | `illustrator_create_figure` | 新建不重名的画板文件 |
 | `illustrator_open_file` | 打开指定图稿 |
-| `illustrator_harmonize_style` | 在副本上预览字体和配色 |
+| `illustrator_harmonize_style` | 在副本上统一字体字号（默认保留原图科研配色，可选配色与锁定序列颜色） |
 | `illustrator_run_jsx` | 在支持交互确认的客户端执行经审核的高级 JSX |
 | `illustrator_export_latex` | 预览并另存 AI、PDF、PNG，生成 LaTeX 片段 |
 
 需要发布预览的工具会先返回 `previewId` 与目标路径。确认内容并获得用户同意后，保留原必填参数，向同一工具传入 `publishPreviewId` 和 `approved=true`。
 
-五个技能为 [paper-team](../skills/paper-team/SKILL.md)、[paper-review](../skills/paper-review/SKILL.md)、[latex-polish](../skills/latex-polish/SKILL.md)、[latex-build-fix](../skills/latex-build-fix/SKILL.md) 和 [illustrator-figure](../skills/illustrator-figure/SKILL.md)，分别用于协作、审阅、润色、排错和绘图。
+六个技能为 [paper-team](../skills/paper-team/SKILL.md)、[paper-review](../skills/paper-review/SKILL.md)、[paper-style-distill](../skills/paper-style-distill/SKILL.md)、[latex-polish](../skills/latex-polish/SKILL.md)、[latex-build-fix](../skills/latex-build-fix/SKILL.md) 和 [illustrator-figure](../skills/illustrator-figure/SKILL.md)，分别用于多 Agent 协作、独立审阅、参考论文风格提炼、学术润色、编译排错和矢量绘图。
 
 <a id="shortcuts"></a>
 

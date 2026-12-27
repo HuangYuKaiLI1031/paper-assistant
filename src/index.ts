@@ -277,7 +277,7 @@ server.tool(
 
 server.tool(
   "illustrator_harmonize_style",
-  "Preview on a separate copy first, then publish with explicit user approval. Batch-unify all fonts, clamp font sizes to journal bounds (e.g. 7-10pt), and optionally apply a colorblind-safe academic color palette to the active Illustrator figure.",
+  "Preview on a separate copy first, then publish with explicit user approval. Batch-unify all fonts and clamp font sizes to journal bounds (e.g. 7-10.5pt) while preserving original scientific colors by default (paletteId: 'none'), or optionally apply a colorblind-safe palette with locked series colors.",
   {
     ...previewFields,
     fontFamily: z
@@ -289,11 +289,28 @@ server.tool(
     paletteId: z
       .enum(["none", "okabe-ito", "nature-slate", "ieee-classic"])
       .optional()
-      .describe("Optional academic color palette to harmonize shapes."),
+      .describe(
+        "Optional academic color palette ('none' by default: unify fonts/sizes only and preserve all original colors).",
+      ),
+    lockedColors: z
+      .array(z.string().max(40))
+      .max(32)
+      .optional()
+      .describe(
+        "Original hex colors (e.g. ['#0066BB']) whose data series must keep their exact original color when recoloring.",
+      ),
+    lockedSeriesNames: z
+      .array(z.string().max(120))
+      .max(32)
+      .optional()
+      .describe(
+        "Legend or series labels (e.g. ['Ours', 'Baseline']) whose curves, bars, or markers must keep their original color.",
+      ),
   },
   async (params) => {
     const res = await mcpFigure("style", params, {
-      summary: "统一字体和配色",
+      summary:
+        params.paletteId && params.paletteId !== "none" ? "统一字体与指定配色" : "统一字体并保留原图科研配色",
       run: () => harmonizeIllustratorAcademicStyle(params),
     });
     return {

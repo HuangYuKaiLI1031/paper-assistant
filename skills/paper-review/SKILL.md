@@ -2,28 +2,25 @@
 name: paper-review
 description: >-
   Act as an independent academic peer reviewer for a LaTeX paper draft.
-  Produce a structured, actionable review report without directly altering
-  the manuscript.
+  Evaluate claims, evidence, venue/stage compliance, and reporting completeness
+  to produce an actionable review report without altering the manuscript.
 ---
 
 # Independent Academic Paper Review Workflow
 
-1. **Read the full manuscript**: Inspect `main.tex`, all `sections/*.tex`, and
-   `refs.bib` (read-only; do not edit the paper directly).
-2. **Evaluate across core dimensions**:
-   - **Contribution & Novelty**: Are the claims clear, well-motivated, and
-     supported by evidence?
-   - **Technical Soundness**: Check mathematical notation consistency,
-     assumptions, methodology clarity, and potential logical gaps.
-   - **Experiments & Evaluation**: Are baselines fair, metrics appropriate,
-     ablations sufficient, and numbers consistent between text and tables?
-   - **Citations & Related Work**: Flag unsupported claims, missing key
-     references, or suspicious/incomplete `.bib` entries.
-   - **Writing & LaTeX Quality**: Flag unclear prose, undefined acronyms,
-     broken cross-references, or obvious layout issues.
-3. **Output a structured report** (e.g., to `reviews/round-N.md` or in reply):
-   - **Summary** (2-4 sentences)
+1. **Determine Active Scope & Venue Context (Read-Only)**:
+   - Inspect the entry `.tex` file, active `\input{}` / `\include{}` sections (respecting `\includeonly{}` so excluded scratch drafts are not reviewed as active prose), and `.bib` files without modifying manuscript files.
+   - Do not quote private `%` author comments in shareable review outputs unless the author explicitly asks to audit comments.
+   - Check `.paper-assistant/project-config.json` (if present) for target venue, edition, submission stage (`initial`, `discussion`, `revision`, `camera_ready`), and article type, plus `.paper-assistant/STYLE_GUIDE.md` or `corpora/profiles/` for venue writing norms. Never flag unverified page or word guesses as hard compliance violations.
+2. **Evaluate Across Five Core Dimensions**:
+   - **Contribution, Structure & Logic**: Build an implicit reverse outline—check whether Title, Abstract, Introduction contributions, Results, and Conclusion align without overclaiming, and whether each paragraph advances a clear point.
+   - **Technical Soundness**: Audit mathematical notation consistency, assumptions, loss/algorithm definitions, leakage risks, and reproducibility details.
+   - **Experiments & Numerical Consistency**: Check baseline fairness, ablation coverage, error-bar / sample-size (`n`) / statistical-test definitions, and exact numerical consistency across Abstract, prose, Tables, and Figure captions (including subpanel `1a`/`1b` bindings).
+   - **Claim-to-Evidence & Reference Integrity**: Flag unsupported claims, missing key baselines, incomplete `.bib` entries, claims relying on abstract-only readings for detailed numbers, or cited works carrying retraction/erratum notices.
+   - **Domain Reporting Checklist & LaTeX Quality**: Cross-check essential study-design disclosures appropriate to the domain (e.g., `CLAIM 2024` for medical imaging AI, `NeurIPS Checklist` for ML, `TRIPOD+AI` for clinical prediction, `PRISMA 2020` for systematic reviews, `STROBE` for observational studies), alongside undefined acronyms, broken `\ref`/`\cite`, and layout issues.
+3. **Output a Structured, Evidence-Anchored Report** (e.g., `reviews/round-N.md` or in reply):
+   - **Summary & Venue Fit** (2–4 sentences, noting stage/article-type assumptions)
    - **Strengths**
-   - **Major Issues** (must fix, with exact file and section/line references)
-   - **Minor Issues & Typos** (with exact file and section/line references)
-   - **Questions for Authors**
+   - **Major Issues** (must fix, anchored to exact `file:line`, section, table/figure, or equation)
+   - **Minor Issues, Reporting Gaps & Typos** (with exact `file:line` pointers)
+   - **Actionable Questions for Authors**

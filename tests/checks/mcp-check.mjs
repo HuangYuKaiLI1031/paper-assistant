@@ -43,11 +43,13 @@ try {
     newTexFile: write(project, "second.tex", simple("Another local check")),
     outputTexFile: out,
   });
+  const harmonizeProps = schema.find((t) => t.name === "illustrator_harmonize_style")?.inputSchema.properties;
   const rec = {
     tools: schema.map((x) => x.name),
     strictTypes: badType.isError && noFile.isError && badMax.isError,
     compatible: !unknown.isError && JSON.parse(unknown.content[0].text).success,
     bounded: schema.find((t) => t.name === "search_arxiv")?.inputSchema.properties.maxResults.maximum === 20,
+    colorLockSchema: Boolean(harmonizeProps?.lockedColors && harmonizeProps?.lockedSeriesNames),
     compiled: JSON.parse(good.content[0].text).success,
     invalidRejected: !!bad.isError,
     missingRejected: !!none.isError,

@@ -19,24 +19,25 @@ Adobe Illustrator for a LaTeX paper.
    and text items.
 2. Save the source and confirm the intended document and artboard. For a new
    figure choose an unused `.ai` path and call `illustrator_create_figure` with
-   the appropriate venue preset.
+   the appropriate venue preset:
    - `nature-single` (`88 × 66 mm`), `nature-double` (`180 × 105 mm`)
    - `ieee-single` (`88.9 × 64 mm`), `ieee-double` (`181.9 × 105 mm`)
    - `cvpr-double` (`174 × 92 mm`)
 
 ## 2. Draw or Modify with `illustrator_run_jsx` (ES3 + Preloaded `PA` SDK)
 
-Prefer `illustrator_harmonize_style` for standard font and color changes.
-For other edits, show the complete script to the user. Advanced JSX retains
-the host application's permissions, even on a copy. The client must support
-MCP elicitation and the user must explicitly approve that script. If the
-client lacks this support, use the workbench's script review dialog.
+Prefer `illustrator_harmonize_style` for standard typography (and optional
+opt-in palette) updates. For structural edits, show the complete script to the
+user. Advanced JSX retains the host application's permissions, even on a copy.
+The client must support MCP elicitation and the user must explicitly approve
+that script. If the client lacks this support, use the workbench's script review
+dialog.
 
 Adobe Illustrator ExtendScript uses ECMAScript 3. Use `var` and ordinary
-functions. Every `illustrator_run_jsx` execution
-pre-injects the **`PA` Academic Vector SDK**, which uses **top-left `(x, y)`
-coordinates in points** relative to the active artboard (`0, 0` = top-left
-corner; `PA.ab().width`, `PA.ab().height` = bottom-right corner):
+functions. Every `illustrator_run_jsx` execution pre-injects the **`PA` Academic
+Vector SDK**, which uses **top-left `(x, y)` coordinates in points** relative to
+the active artboard (`0, 0` = top-left corner; `PA.ab().width`, `PA.ab().height`
+= bottom-right corner):
 
 - `PA.ab()` -> `{ width, height, left, top, right, bottom }`
 - `PA.mm(mmVal)` -> converts millimeters to points
@@ -49,19 +50,29 @@ corner; `PA.ab().width`, `PA.ab().height` = bottom-right corner):
 Always group logical modules on clean named layers so the author can freely drag
 and fine-tune every vector object inside Illustrator afterwards.
 
-## 3. Visual Self-Check & Publication Harmonization
+## 3. Color-Safe Harmonization, Two-Step Approval & LaTeX Export
 
-1. Use `illustrator_harmonize_style` to unify fonts (`ArialMT` /
-   `TimesNewRomanPSMT`, `7pt–10pt`) and apply colorblind-safe academic palettes
-   (`okabe-ito`, `nature-slate`, `ieee-classic`).
-2. Open the returned PNG and show the preview and intended paths to the
-   author. Check labels, arrows, margins, layer names and dimensions.
-   Changes run on a temporary copy. Keep the original selected and unchanged.
-3. After the author approves that exact preview, repeat the same tool with
-   its original required arguments, `publishPreviewId` set to the returned
-   `previewId` and `approved` set to `true`. Previews expire after ten minutes.
-   Re-open the published AI copy before starting the next edit on it.
-4. To generate LaTeX, use `illustrator_export_latex` with the paper directory
-   and a figure name. Review and approve its preview by the same procedure.
-   Check the actual output filenames. The MCP tool returns a LaTeX snippet.
-   Insert it only when authorized, then use `compile_latex` to verify the PDF.
+1. **Preserve scientific colors by default**: Call `illustrator_harmonize_style`
+   with `paletteId: "none"` (the default) to unify fonts (`ArialMT` /
+   `TimesNewRomanPSMT`, `7–10.5pt`) without altering existing data encoding or
+   curve colors. Only apply `okabe-ito`, `nature-slate`, or `ieee-classic` when
+   the author explicitly asks to recolor, and pass `lockedColors` or
+   `lockedSeriesNames` (e.g., `["Ours"]`) so distinct data series never merge
+   onto the same color.
+2. **Inspect preview before publishing**: Open the returned `previewPngPath` and
+   show the preview and intended output paths to the author. Verify labels,
+   arrows, margins, layer names, dimensions, and multi-panel tags `(a)(b)(c)`.
+   Changes run on an isolated temporary copy while the original remains
+   untouched.
+3. **Publish only after explicit approval**: Once the author approves that exact
+   preview, call the same tool again with its original required arguments plus
+   `publishPreviewId` set to the returned `previewId` and `approved: true`
+   (previews expire after 10 minutes). Re-open the published `.ai` copy before
+   starting subsequent edits on it.
+4. **Export & verify in compiled PDF**: Use `illustrator_export_latex` with the
+   paper directory and base filename, following the same preview-then-approve
+   flow. Verify subpanel letters `(a)(b)` match `\caption{...}` and in-text
+   references (`Fig. 1a` vs `1b`). Insert the returned LaTeX snippet only when
+   authorized, run `compile_latex`, and check final column-width legibility and
+   embedded raster resolution (≥300 dpi color, ≥600 dpi combo, ≥1000 dpi line
+   art).
