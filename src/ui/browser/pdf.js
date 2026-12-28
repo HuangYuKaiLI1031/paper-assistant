@@ -68,7 +68,50 @@ async function renderInteractivePdfInto(containerId, relPath, forceReload = fals
   }
   detachPdfViewer(box);
   if (!relPath) {
-    box.innerHTML = '<div class="empty-hint">暂无 PDF 文件，点击顶部「编译 PDF」生成。</div>';
+    if (containerId !== "pdfInteractiveView") {
+      box.innerHTML = '<div class="empty-hint">暂无 PDF 文件，点击顶部「编译 PDF」生成。</div>';
+      return;
+    }
+    const hasTex = Array.isArray(state.texFiles) && state.texFiles.length > 0;
+    box.innerHTML =
+      '<div class="pdf-empty-welcome">' +
+      '<div class="pew-badge">交互式论文预览画布</div>' +
+      "<h4>暂无 PDF 文件 · 编译后即可在此单击选句润色、批注与反查源码</h4>" +
+      "<p>" +
+      (hasTex
+        ? "当前项目已载入 LaTeX 源码。点击顶部「编译 PDF」（或按 Ctrl+Enter）即可生成高分辨率可划词预览。"
+        : "从零开启新论文？推荐先通过「论文构思」5 步多轮对话锁定方向与图表大纲，再一键落盘可编译 LaTeX 骨架。") +
+      "</p>" +
+      '<div class="pew-steps">' +
+      '<div class="pew-step"><b>① 论文构思</b><span>多轮对话定方向、假设翻转与核心图表</span></div>' +
+      '<div class="pew-step"><b>② 编写制表</b><span>模块化 .tex、三线表与各节写作锦囊</span></div>' +
+      '<div class="pew-step"><b>③ 编译预览</b><span>Ctrl+Enter 离线编译，缺字自动诊断</span></div>' +
+      '<div class="pew-step"><b>④ 选句精修</b><span>PDF 单击选句直接润色、审阅或定位源码</span></div>' +
+      "</div>" +
+      '<div class="pew-actions">' +
+      '<button type="button" class="primary" data-pew-act="ideation">💡 多轮对话构思新论文</button>' +
+      (hasTex
+        ? '<button type="button" data-pew-act="compile">▶ 编译主稿 PDF (Ctrl+Enter)</button>' +
+          '<button type="button" class="ghost" data-pew-act="guides">📖 章节写作与绘图锦囊</button>'
+        : '<button type="button" data-pew-act="starter-en">📄 创建英文示例</button>' +
+          '<button type="button" data-pew-act="starter-zh">🀄 创建中文示例 (XeLaTeX)</button>') +
+      "</div></div>";
+    box.querySelectorAll("button[data-pew-act]").forEach((btn) => {
+      btn.onclick = () => {
+        const act = btn.dataset.pewAct;
+        if (act === "ideation" && typeof setWorkspaceTaskMode === "function") {
+          setWorkspaceTaskMode("ideation");
+        } else if (act === "compile") {
+          $("compileBtn")?.click();
+        } else if (act === "guides" && typeof openAcademicGuidesModal === "function") {
+          void openAcademicGuidesModal("all", "");
+        } else if (act === "starter-en") {
+          $("starterEnBtn")?.click();
+        } else if (act === "starter-zh") {
+          $("starterZhBtn")?.click();
+        }
+      };
+    });
     return;
   }
   const request = Symbol();

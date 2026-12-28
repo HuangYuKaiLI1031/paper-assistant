@@ -159,9 +159,12 @@ export async function applyChanges(root: string, body: Record<string, unknown>, 
   } else if (autoGit) {
     gitStatus = "skipped";
   }
+  const versions = Object.fromEntries(edits.map((e, i) => [touchedFiles[i], versionOf(e.data!)]));
+  const primaryRel = typeof body.path === "string" ? body.path.replace(/\\/g, "/") : "";
   return {
     ok: true,
     path: body.path,
+    ...(primaryRel && versions[primaryRel] ? { version: versions[primaryRel] } : {}),
     highlighted,
     appliedIds: [...ids],
     failed,
@@ -172,7 +175,7 @@ export async function applyChanges(root: string, body: Record<string, unknown>, 
     warning,
     backupDir,
     backupId,
-    versions: Object.fromEntries(edits.map((e, i) => [touchedFiles[i], versionOf(e.data!)])),
+    versions,
   };
 }
 

@@ -43,6 +43,7 @@
     spark: "M10 4Q10 12 2 13q8 1 8 9 1-8 9-9-8-1-9-9zM19 2v6M16 5h6",
     expand: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5M4 4l6 6M20 4l-6 6M4 20l6-6M20 20l-6-6",
     eye: "M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7-10-7-10-7zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+    bulb: "M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.1V18h6v-1.2c0-.8.4-1.6 1-2.1A7 7 0 0 0 12 2z",
   };
   const icons = document.createElement("style");
   icons.textContent = Object.entries(paths)

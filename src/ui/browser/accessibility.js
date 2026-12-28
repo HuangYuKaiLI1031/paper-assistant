@@ -86,7 +86,9 @@ document.addEventListener(
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      const close = top.querySelector('button[id*="CloseBtn"],button[id*="CancelBtn"]');
+      const close = top.querySelector(
+        'button[id*="CloseBtn"],button[id*="CloseTopBtn"],button[id*="CancelBtn"]',
+      );
       if (close) close.click();
       else top.classList.remove("open");
     }

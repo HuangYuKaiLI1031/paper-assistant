@@ -4,6 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Paper Assistant — LaTeX Workbench</title>
+<link rel="icon" href="/favicon.ico" type="image/svg+xml">
 <link rel="stylesheet" href="/ui/workbench.css">
 <link rel="stylesheet" href="/ui/annotation.css">
 </head>
@@ -43,10 +44,11 @@
 
     <div class="spacer"></div>
     <div class="seg-group" id="workspaceModeSeg" role="group" aria-label="按任务切换工作区模式" title="按任务切换专注工作区模式（保留光标、滚动、草稿与选区）">
+      <button type="button" id="wsModeIdeationBtn" data-wsmode="ideation" title="构思模式：写作之初通过多轮对话确定研究方向、核心图表骨架与逐节论文大纲">构思</button>
       <button type="button" id="wsModeWritingBtn" data-wsmode="writing" title="写作模式：收起左右侧栏，宽屏对照源码与 PDF">写作</button>
       <button type="button" id="wsModeFigureBtn" data-wsmode="figure" title="图表模式：展开插图预览与绘图修改助手">图表</button>
       <button type="button" id="wsModeReviewBtn" data-wsmode="review" title="审阅模式：对照源码、PDF R1 标记与审阅队列">审阅</button>
-      <button type="button" id="wsModeSubBtn" data-wsmode="submission" title="投稿与返修模式：保留目录、源码与成稿预览便于合规核查">投稿</button>
+      <button type="button" id="wsModeSubBtn" data-wsmode="submission" title="投稿与返修模式：对照源码、成稿预览与合规核查/返修工作台">投稿</button>
       <button type="button" id="wsModeFullBtn" data-wsmode="full" title="恢复完整四栏高级布局">四栏</button>
     </div>
     <button type="button" id="cmdPaletteBtn" data-icon="search" title="命令搜索与最近任务 (Ctrl+K)" aria-label="命令搜索"><span>命令</span></button>
@@ -85,6 +87,7 @@
       <button type="button" id="openJournalQuickBtn" class="suite-pill" title="设置目标期刊与一键切换 LaTeX 模板" data-icon="target">目标期刊 · 未设定</button>
       <button type="button" id="openCorpusBtn" class="suite-pill" title="检索领域论文，学习目标期刊的写作方法" data-icon="book">学术参考库</button>
       <button type="button" id="revHighlightToggleBtn" class="suite-pill" title="一键显示或隐藏 PDF 中已修改内容的高亮颜色（比 Git 对比更省事，定稿可一键变回纯黑）" data-icon="pen">修订高亮</button>
+      <button type="button" id="openGuidesQuickBtn" class="suite-pill" title="学术论文各章节写作要诀（Nature 摘要五步法、CARS 引言、结论先行）与科研绘图十诫" data-icon="bulb">写作锦囊</button>
       <button type="button" id="openToolsBtn" class="suite-pill" title="文献核验、数据转三线表、符号与缩写一致性检查" data-icon="tools">学术工具箱</button>
       <button type="button" id="openConfigBtn" class="suite-pill" title="配置 7 大功能对应的 Agent、模型与思考能力，以及全局修订高亮设置" data-icon="sliders">模型与配置</button>
     </div>
@@ -135,11 +138,14 @@
         <button id="hideEditorBtn" class="mini-btn ghost" title="收起源码面板" data-icon="close" aria-label="收起源码面板"></button>
       </div>
       <div id="writingQuickBar" class="writing-quick-bar" hidden>
+        <button type="button" id="wqGuideBtn" class="mini-btn ghost" data-icon="bulb" title="按当前光标所在章节智能查看顶刊写作要诀与常见拒稿反模式"><span>引言 CARS</span></button>
+        <span class="wq-sep" aria-hidden="true"></span>
         <button type="button" id="wqOutlineBtn" class="mini-btn ghost" title="打开反向提纲与摘要-证据贡献对照 (B03)">反向提纲</button>
         <button type="button" id="wqNotationBtn" class="mini-btn ghost" title="检查当前未保存草稿的缩写与数学符号作用域 (B05)">术语/符号</button>
         <button type="button" id="wqEvidenceBtn" class="mini-btn ghost" title="核对每句引文对应的参考库原文页/表与撤稿更正提醒 (B11)">引用证据</button>
         <button type="button" id="wqTableBtn" class="mini-btn ghost" title="打开数据字典与可刷新三线表/数据变更追踪 (B06/B07)">数据/三线表</button>
         <span class="wq-sep" aria-hidden="true"></span>
+        <button type="button" id="wqZhBridgeBtn" class="mini-btn ghost" data-icon="spark" title="打开 AI 辅助写作面板：支持提示词扩写/改写、中文润色与翻译成学术英文 LaTeX">AI 辅助写作</button>
         <button type="button" id="wqAiPolishBtn" class="mini-btn ghost" data-icon="spark" title="调用写作 Agent 润色当前选中段落或当前小节（附带目标期刊风格指南）">AI 润色选区</button>
         <button type="button" id="wqAiLogicBtn" class="mini-btn ghost" data-icon="review" title="调用 Agent 检查当前稿件摘要、贡献与论证衔接逻辑">AI 查逻辑</button>
         <div class="spacer"></div>
@@ -151,8 +157,9 @@
           <span>没有启动 Orca 也可直接离线编写、制表和编译预览。可在当前空目录初始化示例，或打开已有项目：</span>
         </div>
         <div class="epg-actions">
-          <button type="button" id="starterEnBtn" class="mini-btn primary">📄 创建英文示例</button>
-          <button type="button" id="starterZhBtn" class="mini-btn primary">🀄 创建中文示例 (XeLaTeX)</button>
+          <button type="button" id="starterIdeationBtn" class="mini-btn primary" data-icon="bulb" title="写作之初通过 5 步多轮对话确定研究方向、核心图表骨架与逐节大纲，并一键生成模块化 LaTeX 骨架">多轮构思新论文</button>
+          <button type="button" id="starterEnBtn" class="mini-btn">📄 英文示例</button>
+          <button type="button" id="starterZhBtn" class="mini-btn">🀄 中文示例 (XeLaTeX)</button>
           <button type="button" id="starterOpenWsBtn" class="mini-btn">打开已有论文</button>
           <button type="button" id="starterEnvBtn" class="mini-btn ghost">环境自检</button>
         </div>
@@ -186,7 +193,7 @@
           <button id="pdfFreeMode" type="button" aria-pressed="false" title="拖动选择文字，双击选词，三击选段">自由<span>选择</span></button>
           <button id="pdfSentenceMode" type="button" aria-pressed="true" title="悬停预览，单击选句，拖动或 Shift 点击连续选择，Ctrl 点击快速添加黄标修改">智能<span>选句</span></button>
         </div>
-        <button id="togglePdfReviewMarksBtn" type="button" class="mini-btn ghost toggle-on" data-icon="eye" aria-pressed="true" title="在 PDF 上显示或隐藏全文审阅的 Agent 修改建议标记（R1、R2…），点击序号可直接弹出修改建议">Agent建议</button>
+        <button id="togglePdfReviewMarksBtn" type="button" class="mini-btn ghost toggle-on" data-icon="eye" aria-pressed="true" title="在 PDF 上显示或隐藏全文审阅的 Agent 修改建议标记（R1、R2…），点击序号可直接弹出修改建议"><span>审阅标</span></button>
         <button id="hidePreviewBtn" class="mini-btn ghost" title="收起预览面板" data-icon="close" aria-label="收起预览面板"></button>
       </div>
       <div id="pdfStaleBanner" class="stale-pdf-banner" role="status" aria-live="polite" hidden>
@@ -214,8 +221,8 @@
         </div>
       </div>
       <div class="preview-tools">
-        <select id="pdfSelect" title="选择预览 PDF" style="max-width:165px;"></select>
-        <select id="pdfColumnModeSelect" title="PDF 分栏阅读顺序（稀疏双栏/跨栏混排可手动切换）" style="max-width:86px;">
+        <select id="pdfSelect" title="选择预览 PDF" style="max-width:175px;min-width:92px;"></select>
+        <select id="pdfColumnModeSelect" title="PDF 分栏阅读顺序（稀疏双栏/跨栏混排可手动切换）" style="max-width:96px;min-width:78px;">
           <option value="auto">自动分栏</option>
           <option value="two_column">双栏优先</option>
           <option value="single">单栏顺序</option>
@@ -268,6 +275,7 @@
       <div class="ai-resize-handle" data-dir="sw" aria-hidden="true"></div>
       <div class="pane-bar" id="aiPaneHeader">
         <div class="seg-group">
+          <button id="aiTabIdeation" type="button" title="多轮对话论文构思：确定写作方向、假设翻转、图表骨架与逐节大纲" data-icon="bulb">构思</button>
           <button id="aiTabChat" class="active" type="button" data-icon="chat">对话</button>
           <button id="aiTabReview" type="button" data-icon="review">审阅</button>
           <button id="aiTabIllustrator" type="button" title="Adobe Illustrator 2026 科研矢量绘图与改图联动" data-icon="pen">插图</button>
@@ -298,6 +306,70 @@
             <button type="button" id="compactSessionBtn" class="mini-btn ghost" title="将冗长历史提炼为精炼摘要并交接至全新省流会话" data-icon="summary">交接摘要</button>
           </div>
           <button type="button" id="openRoutingFromAiBtn" class="mini-btn ghost" style="color:var(--accent);" title="配置三级智能体调度与查看省流统计" data-icon="gauge">调度</button>
+        </div>
+      </div>
+
+      <!-- Mode 0: Multi-Turn Paper Ideation & Outline Studio -->
+      <div id="aiIdeationPanel" class="il-panel" style="display:none;">
+        <div class="id-head">
+          <div id="idStageBar" class="id-stage-bar" role="group" aria-label="论文构思五步进度"></div>
+          <div id="idStageGoalBox" class="id-goal-banner"></div>
+          <div class="id-toolbar-row">
+            <select id="idLangSelect" title="目标论文撰写语言（决定生成大纲与 LaTeX 骨架模板）" aria-label="目标论文撰写语言">
+              <option value="en">英文论文 (English)</option>
+              <option value="zh">中文论文 (XeLaTeX)</option>
+            </select>
+            <select id="idModeSelect" title="选择多轮构思引擎（连接 Orca 时由 AI 导师深度追问，离线时可使用结构化向导）" aria-label="构思对话引擎">
+              <option value="auto">AI 导师多轮对谈</option>
+              <option value="offline">离线结构化向导</option>
+            </select>
+            <button type="button" id="idBlueprintToggleBtn" class="mini-btn" aria-expanded="false" aria-controls="idBlueprintDrawer" title="展开或折叠已锁定的研究方向、Bit-Flip、图表骨架与大纲蓝图">蓝图 (0/6) ▾</button>
+            <button type="button" id="idResetBtn" class="mini-btn ghost" title="清空当前构思对话重新开始">重置</button>
+          </div>
+          <div id="inlineRoleIdeation" class="inline-role-bar" title="切换多轮论文构思导师使用的 Agent、模型与思考强度"></div>
+        </div>
+
+        <div id="idBlueprintDrawer" class="id-blueprint-drawer" hidden>
+          <div class="id-bp-grid">
+            <label>研究方向 / 核心选题
+              <input id="idBpTopicInput" placeholder="例如：低剂量医学影像中的不确定性校准重建" />
+            </label>
+            <label>选定论文标题
+              <input id="idBpTitleInput" placeholder="由多轮对话提炼或手动定稿标题..." />
+            </label>
+          </div>
+          <div id="idBpTitleChips" class="id-title-chips"></div>
+          <div class="id-bp-grid">
+            <label>前人隐含假设 (Old Bit / 现状痛点)
+              <input id="idBpOldBitInput" placeholder="现有方法默认了什么实际不成立的前提？" />
+            </label>
+            <label>本文假设翻转 (Our Bit-Flip)
+              <input id="idBpFlipInput" placeholder="我们如何翻转该假设？核心机制是什么？" />
+            </label>
+          </div>
+          <label class="id-bp-full">唯一核心洞察 (One Ping · 不带行话的一句话灵魂结论)
+            <input id="idBpOnePingInput" placeholder="审稿人读完半年后仍能记住的一句话洞察..." />
+          </label>
+          <label class="id-bp-full">决定性消融实验设计 (Heilmeier 终考 · 排除参数/算力混杂)
+            <input id="idBpAblationInput" placeholder="在相同骨干与预算下如何单独验证核心翻转假设？" />
+          </label>
+          <div id="idBpSummaryLists" class="id-bp-lists"></div>
+          <div style="display:flex;justify-content:flex-end;gap:6px;">
+            <button type="button" id="idSaveBlueprintBtn" class="mini-btn primary" data-icon="save">保存蓝图微调</button>
+          </div>
+        </div>
+
+        <div id="idChatFeed" class="ai-feed id-chat-feed"></div>
+
+        <div class="fr-footer id-footer">
+          <div class="id-compose-row">
+            <textarea id="idInput" class="fr-prompt-ta" style="min-height:54px;" placeholder="输入你的研究想法、已有实验或对导师问题的回答（Enter 发送，Shift+Enter 换行）..."></textarea>
+            <button type="button" id="idSendBtn" class="primary" data-icon="send" title="发送本轮构思对话 (Enter)">发送</button>
+          </div>
+          <div class="id-deliver-row">
+            <button type="button" id="idExportMdBtn" class="mini-btn" data-icon="file" title="将当前锁定的研究卡、核心图表与逐节大纲导出为 IDEATION_OUTLINE.md 并预览">导出大纲</button>
+            <button type="button" id="idScaffoldTexBtn" class="primary" style="flex:1;" data-icon="spark" title="先预演文件清单，确认后按构思大纲一键生成可编译的 main.tex 与 sections/*.tex 模块化骨架">生成 LaTeX 骨架 ↗</button>
+          </div>
         </div>
       </div>
 
@@ -457,7 +529,8 @@
           <div class="il-card">
             <div class="il-card-title">
               <span id="ilStatusText">● Adobe Illustrator 检测中...</span>
-              <div style="display:flex;gap:4px;">
+              <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                <button type="button" id="ilFigureGuideBtn" class="mini-btn ghost" data-icon="bulb" title="查看架构图显著性分层、定量误差图直接标注、Crameri/Okabe-Ito 科学配色与自洽图注十诫">绘图十诫</button>
                 <button type="button" id="ilConnectBtn" class="mini-btn" title="启动或连接本机 Adobe Illustrator 并读取当前画板">连接 / 刷新</button>
                 <button type="button" id="ilOrcaShotBtn" class="mini-btn ghost" title="复用 Orca Computer Use 抓取 Illustrator 实时窗口画面">窗口截图</button>
               </div>
@@ -777,6 +850,68 @@
     <div id="resizer1" class="resizer"></div>
     <div id="resizer2" class="resizer"></div>
     <div id="resizer3" class="resizer"></div>
+
+    <!-- Morphing Floating Popup <-> Right Docked Sidebar AI Writing Assistant for Markdown & Drafts -->
+    <aside id="mdAiStudio" class="md-ai-studio is-floating" aria-label="AI 写作辅助面板" hidden>
+      <div id="mdAiDockResizer" class="md-ai-dock-resizer" aria-hidden="true" title="拖拽调整 AI 辅助侧边栏宽度"></div>
+      <div class="md-ai-float-resizer" data-mdr="e" aria-hidden="true"></div>
+      <div class="md-ai-float-resizer" data-mdr="w" aria-hidden="true"></div>
+      <div class="md-ai-float-resizer" data-mdr="s" aria-hidden="true"></div>
+      <div class="md-ai-float-resizer" data-mdr="se" aria-hidden="true"></div>
+      <div class="md-ai-float-resizer" data-mdr="sw" aria-hidden="true"></div>
+
+      <div class="md-ai-header" id="mdAiHeader">
+        <span class="md-ai-title" data-icon="spark">AI 写作辅助</span>
+        <span id="mdAiSourceBadge" class="fr-cat-pill">Markdown</span>
+        <div class="spacer"></div>
+        <button type="button" id="mdAiDockToggleBtn" class="mini-btn ghost" data-icon="sidebar" title="在「可变浮动弹窗」与「右侧停靠侧边栏」之间切换"><span>侧边栏</span></button>
+        <button type="button" id="mdAiCloseBtn" class="mini-btn ghost" data-icon="close" title="关闭 AI 辅助面板 (Esc)" aria-label="关闭 AI 辅助面板"></button>
+      </div>
+
+      <div id="inlineRoleMdAi" class="inline-role-bar" style="margin:6px 12px 0 12px;"></div>
+
+      <div class="md-ai-quote-wrap">
+        <div class="md-ai-quote-top">
+          <span id="mdAiQuoteMeta">当前选中内容</span>
+          <button type="button" id="mdAiEditQuoteBtn" class="link-btn">编辑选段</button>
+        </div>
+        <div id="mdAiQuotePreview" class="md-ai-quote-preview"></div>
+        <textarea id="mdAiQuoteInput" class="opt-latex" rows="3" hidden spellcheck="false" aria-label="编辑待处理的选中文本"></textarea>
+      </div>
+
+      <div class="md-ai-tabs-row">
+        <div class="seg-group md-ai-tabs" id="mdAiModeSeg" role="tablist" aria-label="AI 辅助功能模式">
+          <button type="button" data-mdaimode="assist_write" class="active" role="tab" aria-selected="true">1. 辅助写作</button>
+          <button type="button" data-mdaimode="polish_zh" role="tab" aria-selected="false">2. 中文润色</button>
+          <button type="button" data-mdaimode="translate_en" role="tab" aria-selected="false">3. 翻译学术英文</button>
+        </div>
+      </div>
+
+      <div class="md-ai-scroll" id="mdAiScrollBody">
+        <div class="md-ai-composer">
+          <div id="mdAiChipsRow" class="md-ai-chips"></div>
+          <div id="mdAiKindRow" class="md-ai-kind-row" hidden>
+            <span>结构识别：</span>
+            <select id="mdAiInputKindSelect" aria-label="输入文本结构类型">
+              <option value="auto" selected>自动识别（提纲要点 / 完整段落）</option>
+              <option value="outline">按提纲要点扩写成段</option>
+              <option value="paragraph">按完整段落逐句转化</option>
+            </select>
+          </div>
+          <textarea id="mdAiCommandInput" class="fr-prompt-ta md-ai-cmd-ta" rows="2" placeholder="输入提示词告诉 AI 如何基于所选句段扩写、改写或续写..."></textarea>
+          <div class="md-ai-run-row">
+            <span id="mdAiCmdHint" class="md-ai-cmd-hint">Ctrl+Enter 执行</span>
+            <div class="spacer"></div>
+            <button type="button" id="mdAiDefaultPolishBtn" class="mini-btn" hidden title="忽略上方命令，直接按高水平学术规范默认执行">默认直接润色</button>
+            <button type="button" id="mdAiRunBtn" class="primary" data-icon="spark">按提示词生成</button>
+          </div>
+        </div>
+
+        <div id="mdAiResultsStage" class="md-ai-results-stage" hidden></div>
+      </div>
+
+      <div id="mdAiFooter" class="sel-card-footer md-ai-footer" hidden></div>
+    </aside>
   </main>
   <footer class="status-bar">
     <span id="status" aria-live="polite" role="status">就绪</span>
@@ -817,12 +952,17 @@
       <button type="button" id="pdfTrimAfter" title="去掉最后一句" aria-label="去掉最后一句">−</button>
       <button type="button" id="pdfExpandAfter" title="向后扩展一句 (Shift + ↓)">后句＋</button>
     </div>
-    <div class="selection-actions">
+    <div class="selection-actions" id="selDefaultActions">
       <button id="selTranslateBtn" type="button">翻译</button>
       <button id="selSuggestBtn" type="button" data-icon="spark" title="获取三种润色建议">润色</button>
       <button id="selReviseBtn" type="button" title="写下修改意见（可立即生成改写方案，或黄标暂存多处统一修改；也可按住 Ctrl 点击句子快速黄标暂存）">修改</button>
       <button id="selCopyBtn" type="button" title="复制选中的文字 (Ctrl + C)">复制</button>
       <button id="selSourceBtn" type="button" title="在 LaTeX 源稿中定位" data-icon="code">源稿</button>
+    </div>
+    <div class="selection-actions zh-selection-actions" id="selZhActions" hidden>
+      <button id="selAiAssistBtn" type="button" class="zh-primary-act" data-icon="spark" title="打开可变弹窗/侧边栏 AI 写作辅助（1.提示词扩写改写 · 2.中文润色 · 3.翻译学术英文）">AI 辅助</button>
+      <button id="selZhSaveOutlineBtn" type="button" data-icon="file" title="直接将对话中选中的要点或段落存入 Markdown 大纲对应章节" hidden>存入大纲</button>
+      <button id="selZhCopyBtn" type="button" title="复制选中的文字 (Ctrl + C)">复制</button>
     </div>
   </div>
 
@@ -911,6 +1051,7 @@
           <option value="section">LaTeX 章节模板 (\section{...})</option>
           <option value="article">完整英文 LaTeX 论文骨架 (\documentclass{article})</option>
           <option value="article-zh">完整中文 / 中英混排论文骨架 (XeLaTeX + ctex)</option>
+          <option value="outline-zh">Markdown 中文论文大纲与双语草稿模板</option>
           <option value="review">Markdown 审稿笔记模板</option>
         </select>
       </div>
@@ -1838,6 +1979,25 @@
           <div id="p2ProofResultBox" style="display:flex;flex-direction:column;gap:6px;"></div>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Lightweight Academic Writing & Scientific Figure Micro-Guides Modal -->
+  <div id="academicGuidesModal" class="modal-backdrop" style="z-index:268;">
+    <div class="modal hub-modal guides-modal" style="width:780px;max-width:95vw;max-height:86vh;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <h3 style="margin:0;" data-icon="bulb">学术写作与科研绘图精华锦囊</h3>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <div class="seg-group" id="guidesKindSeg">
+            <button type="button" data-gkind="all" class="active">全部 (11)</button>
+            <button type="button" data-gkind="section">论文各节要诀 (7)</button>
+            <button type="button" data-gkind="figure">科研绘图十诫 (4)</button>
+          </div>
+          <button type="button" id="guidesCloseBtn" class="mini-btn ghost" data-icon="close" title="关闭 (Esc)" aria-label="关闭"></button>
+        </div>
+      </div>
+      <div id="guidesCardTabs" class="guides-nav-strip"></div>
+      <div id="guidesCardDetail" class="guides-detail-box"></div>
     </div>
   </div>
 

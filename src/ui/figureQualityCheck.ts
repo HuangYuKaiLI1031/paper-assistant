@@ -544,7 +544,7 @@ export async function inspectCompiledPdfFigures(params: {
         continue;
       }
       if (!pastSeparator || !line.trim()) continue;
-      const tailMatch = line.match(/\s+(yes|no)\s+(yes|no)\s+(yes|no)\s+\d+\s+\d+\s*$/i);
+      const tailMatch = line.match(/\s+(yes|no)\s+(yes|no)\s+(yes|no)\s+(?:\d+\s+\d+|\[none\])\s*$/i);
       if (!tailMatch || tailMatch.index === undefined) continue;
       const embedded = tailMatch[1].toLowerCase() === "yes";
       const subset = tailMatch[2].toLowerCase() === "yes";

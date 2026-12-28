@@ -1,3 +1,18 @@
+function formatPathDisplay(rawPath, maxLen = 38) {
+  const s = String(rawPath || "");
+  if (!s || s.length <= maxLen) return s || "-";
+  const sep = s.includes("\\") ? "\\" : "/";
+  const parts = s.split(/[\\/]+/).filter(Boolean);
+  if (parts.length >= 3) {
+    const head = parts[0] + sep + parts[1];
+    const tail = parts[parts.length - 1];
+    const mid = head + sep + "…" + sep + tail;
+    if (mid.length <= maxLen + 6) return mid;
+  }
+  const keepTail = Math.max(14, maxLen - 14);
+  return s.slice(0, 12) + "…" + s.slice(-keepTail);
+}
+
 function renderWorkspaceSelect() {
   const sel = $("workspaceSelect");
   sel.innerHTML = "";
@@ -396,15 +411,16 @@ $("collapseAllDirsBtn").onclick = () => {
 
 function renderLists() {
   if (state.workspace) {
-    $("paperDirText").textContent = state.workspace.paperDir;
+    $("paperDirText").textContent = formatPathDisplay(state.workspace.paperDir, 38);
     $("paperDirText").title = state.workspace.paperDir;
     if (state.workspace.codeDir) {
-      $("codeDirText").textContent = state.workspace.codeDir;
+      $("codeDirText").textContent = formatPathDisplay(state.workspace.codeDir, 30);
       $("codeDirText").title = state.workspace.codeDir;
       $("openCodeDirBtn").style.display = "inline";
       $("copyCodeDirBtn").style.display = "inline";
     } else {
-      $("codeDirText").textContent = "未关联（点上方「论文库」配置）";
+      $("codeDirText").textContent = "未关联（点「论文库」配置）";
+      $("codeDirText").title = "可关联实验代码仓库以供智能体核对公式、配置与超参数";
       $("openCodeDirBtn").style.display = "none";
       $("copyCodeDirBtn").style.display = "none";
     }

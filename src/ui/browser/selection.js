@@ -24,10 +24,20 @@ function extractContextAround(fullText, snippet) {
   return (start > 0 ? "..." : "") + cleanFull.slice(start, end) + (end < cleanFull.length ? "..." : "");
 }
 
+function setSelectionActionMenuVariant(variant = "default", showSaveOutline = false) {
+  const defBox = $("selDefaultActions");
+  const zhBox = $("selZhActions");
+  if (defBox) defBox.hidden = variant === "zh";
+  if (zhBox) zhBox.hidden = variant !== "zh";
+  const saveOutBtn = $("selZhSaveOutlineBtn");
+  if (saveOutBtn) saveOutBtn.hidden = variant !== "zh" || !showSaveOutline;
+}
+
 function handlePreviewTextSelection() {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return;
-  const rawText = sel.toString().replace(/\s+/g, " ").trim();
+  const rawMultiline = sel.toString().trim();
+  const rawText = rawMultiline.replace(/\s+/g, " ").trim();
   if (!rawText) return;
 
   const range = sel.getRangeAt(0);
@@ -41,6 +51,11 @@ function handlePreviewTextSelection() {
   const textLayer = node.closest(".pdf-text-layer");
   const mdContainer = node.closest(".md-view");
   if (!textLayer && !mdContainer) return;
+
+  if (mdContainer && rawMultiline.length >= 2 && typeof openZhSelectionMenuFromMarkdownView === "function") {
+    openZhSelectionMenuFromMarkdownView(sel, range, mdContainer, rawMultiline);
+    return;
+  }
 
   let pdfFile = "",
     page = 0,
@@ -62,6 +77,7 @@ function handlePreviewTextSelection() {
   if (!rect || (rect.width === 0 && rect.height === 0)) return;
 
   const menu = $("selActionMenu");
+  setSelectionActionMenuVariant("default");
   menu.classList.remove("pdf-range-active");
   $("selSourceBtn").hidden = !textLayer;
   menu.style.display = "flex";
@@ -132,10 +148,13 @@ document.addEventListener("mousedown", (e) => {
 
 document.addEventListener("keydown", (e) => {
   // Native dialogs and modal backdrops each handle their own Escape key.
-  if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
+  if (e.key === "Escape" && !document.querySelector("dialog[open], .modal-backdrop.open")) {
+    const inEditor = document.activeElement === $("editor");
     resetPdfSelection();
     hideSelectionPopovers();
-    closeDetailCard();
+    if (!(inEditor && selCardPinned)) {
+      closeDetailCard();
+    }
   }
 });
 
@@ -945,9 +964,16 @@ function openReviewItemPopover(itemIdx, anchorRect = null) {
         applyBtn.textContent = "⚡ 立即采纳此条";
         return;
       }
+      const prevItemVer = item.version;
       for (const other of fullReviewState.items) {
-        if (other.targetTexFile === item.targetTexFile && wData.version) {
-          other.version = wData.version;
+        const nextVer =
+          wData.versions?.[other.targetTexFile] ||
+          (other.targetTexFile === item.targetTexFile ? wData.version : "");
+        if (
+          nextVer &&
+          (other.targetTexFile !== item.targetTexFile || !prevItemVer || other.version === prevItemVer)
+        ) {
+          other.version = nextVer;
         }
       }
       fullReviewState.appliedHistory.push({ ...item, decision: "agree" });

@@ -1401,6 +1401,262 @@ try:
                     "proofAndArchiveOk": p2_proof_ok and p2_archive_ok,
                 },
             )
+
+            # V0.4: Favicon, Academic Writing & Figure Micro-Guides Modal, and Multi-Turn Paper Ideation Studio
+            fav_status = urllib.request.urlopen(base + "/favicon.ico", timeout=2).status
+            p.locator("#openGuidesQuickBtn").click()
+            expect(p.locator("#academicGuidesModal")).to_be_visible()
+            expect(p.locator("#guidesCardTabs .guide-nav-pill")).to_have_count(11)
+            p.locator('#guidesKindSeg [data-gkind="figure"]').click()
+            expect(p.locator("#guidesCardTabs .guide-nav-pill")).to_have_count(4)
+            p.keyboard.press("Escape")
+            expect(p.locator("#academicGuidesModal")).not_to_be_visible()
+
+            p.locator("#wsModeIdeationBtn").click()
+            expect(p.locator("#aiIdeationPanel")).to_be_visible()
+            expect(p.locator("#idStageBar .id-stage-pill")).to_have_count(5)
+            p.locator("#idModeSelect").select_option("offline")
+            p.locator("#idInput").fill(
+                "研究低剂量 CT 重建中的扩散模型幻觉抑制问题，我们拥有多中心临床配对数据与 4 张 GPU。"
+            )
+            with p.expect_response("**/api/ideation/turn"):
+                p.locator("#idSendBtn").click()
+            expect(p.locator("#idChatFeed .chat-msg.assistant")).to_have_count(1, timeout=8000)
+            stage2_active = "is-active" in (
+                p.locator('#idStageBar [data-id-stage="2"]').get_attribute("class") or ""
+            )
+            p.locator("#idBlueprintToggleBtn").click()
+            expect(p.locator("#idBlueprintDrawer")).to_be_visible()
+            p.locator("#idBpTitleInput").fill("Physics-Gated Diffusion for Low-Dose CT")
+            with p.expect_response("**/api/ideation/save"):
+                p.locator("#idSaveBlueprintBtn").click()
+            with p.expect_response("**/api/ideation/export-outline"):
+                p.locator("#idExportMdBtn").click()
+            expect(p.locator("#currentFile")).to_have_text("IDEATION_OUTLINE.md", timeout=5000)
+            ideation_md_exported = (B / "IDEATION_OUTLINE.md").exists()
+
+            # V0.5: Markdown Select Sentence -> "AI 辅助" Button -> Morphing Popup <-> Docked Sidebar Studio (1.Assist Write 2.Chinese Polish 3.Translate Academic English) -> 3-Target Insert & Undo
+            chat_zh_menu_ok = p.evaluate("""() => {
+              const msg = document.querySelector('#idChatFeed .chat-msg.assistant');
+              if (!msg) return false;
+              const range = document.createRange();
+              range.selectNodeContents(msg);
+              const sel = window.getSelection();
+              sel.removeAllRanges();
+              sel.addRange(range);
+              msg.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 400, clientY: 220 }));
+              return true;
+            }""")
+            p.wait_for_timeout(60)
+            chat_save_outline_visible = (
+                chat_zh_menu_ok
+                and p.locator("#selActionMenu").is_visible()
+                and p.locator("#selZhActions").is_visible()
+                and p.locator("#selAiAssistBtn").is_visible()
+                and p.locator("#selZhSaveOutlineBtn").is_visible()
+            )
+
+            ed_md_selected = p.evaluate("""() => {
+              const ed = document.getElementById('editor');
+              const idx = ed.value.indexOf('研究主题');
+              if (idx < 0) return false;
+              const end = ed.value.indexOf('\\n', idx);
+              ed.focus();
+              ed.setSelectionRange(idx, end > idx ? end : idx + 12);
+              const r = ed.getBoundingClientRect();
+              ed.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: r.left + 80, clientY: r.top + 48 }));
+              return true;
+            }""")
+            p.wait_for_timeout(60)
+            ed_ai_btn_visible = (
+                ed_md_selected
+                and p.locator("#selActionMenu").is_visible()
+                and p.locator("#selAiAssistBtn").is_visible()
+                and not p.locator("#selDefaultActions").is_visible()
+            )
+
+            seen_transform_calls = []
+
+            def mock_zh_transform(route):
+                req_body = json.loads(route.request.post_data or "{}")
+                act = req_body.get("action", "assist_write")
+                cmd = req_body.get("userInstruction", "")
+                seen_transform_calls.append({"action": act, "cmd": cmd})
+                if act == "assist_write":
+                    opt_text = "围绕低剂量 CT 重建痛点，物理门控扩散先验通过投影残差约束有效抑制解剖结构幻觉（实测对比见 [待补充实验数据]）。"
+                    opt_lang = "zh"
+                elif act == "polish_zh":
+                    opt_text = (
+                        "【定制克制润色】物理门控机制可显著缓解低剂量扩散重建中的非物理伪影。"
+                        if cmd
+                        else "【默认学术润色】本研究围绕低剂量 CT 扩散重建伪影抑制问题展开。"
+                    )
+                    opt_lang = "zh"
+                else:
+                    opt_text = "Physics-gated diffusion suppresses low-dose CT hallucinations under multi-center clinical constraints."
+                    opt_lang = "en_latex"
+                route.fulfill(
+                    json={
+                        "ok": True,
+                        "source": "agent",
+                        "action": act,
+                        "inputKind": "paragraph",
+                        "agent": "codex",
+                        "modelLabel": "Mock-Academic-Studio",
+                        "diagnosis": "已按当前模式与指令生成候选方案。",
+                        "options": [
+                            {
+                                "id": "A",
+                                "title": "主推学术方案",
+                                "rationale": "遵循 C-C-C 结构并保持事实守恒。",
+                                "text": opt_text,
+                                "lang": opt_lang,
+                                "factCheck": {"ok": True, "structuralError": None, "warnings": []},
+                            }
+                        ],
+                        "targets": {
+                            "outlineFile": "IDEATION_OUTLINE.md",
+                            "outlineExists": True,
+                            "mdFiles": ["IDEATION_OUTLINE.md"],
+                            "outlineSections": [
+                                {
+                                    "id": "md-sec-1",
+                                    "level": 2,
+                                    "title": "一、核心研究定位（Research Card）",
+                                    "rawHeading": "## 一、核心研究定位（Research Card）",
+                                    "lineNumber": 5,
+                                }
+                            ],
+                            "matchedOutlineSectionId": "md-sec-1",
+                            "entryTex": "main.tex",
+                            "texFiles": ["main.tex"],
+                            "latexSections": [
+                                {
+                                    "id": "main.tex::file_end",
+                                    "texFile": "main.tex",
+                                    "kind": "file_end",
+                                    "title": "main.tex（文件末尾）",
+                                    "lineNumber": 1,
+                                    "hasPlaceholder": False,
+                                }
+                            ],
+                            "matchedLatexTarget": {
+                                "texFile": "main.tex",
+                                "sectionId": "main.tex::file_end",
+                                "sectionTitle": "main.tex（文件末尾）",
+                                "recommendedPlacement": "append_section",
+                                "matchReason": "定位至当前主稿 main.tex",
+                            },
+                        },
+                    }
+                )
+
+            p.route("**/api/draft/transform", mock_zh_transform)
+
+            # Click "AI 辅助" -> enters morphing studio (floating <-> docked sidebar)
+            p.locator("#selAiAssistBtn").click()
+            studio = p.locator("#mdAiStudio")
+            expect(studio).to_be_visible()
+            expect(p.locator("#mdAiModeSeg button")).to_have_count(3)
+            started_floating = studio.evaluate("el => el.classList.contains('is-floating')")
+            p.locator("#mdAiDockToggleBtn").click()
+            docked_sidebar_ok = studio.evaluate("el => el.classList.contains('is-docked')")
+            p.locator("#mdAiDockToggleBtn").click()
+            back_floating_ok = studio.evaluate("el => el.classList.contains('is-floating')")
+            morph_ok = started_floating and docked_sidebar_ok and back_floating_ok
+
+            # Mode 1: Assist Write with user prompt
+            p.locator('#mdAiModeSeg [data-mdaimode="assist_write"]').click()
+            p.locator("#mdAiCommandInput").fill("基于这句话扩写一段方法核心动机")
+            with p.expect_response("**/api/draft/transform"):
+                p.locator("#mdAiRunBtn").click()
+            expect(p.locator("#zhOptCardsBox .opt-card")).to_have_count(1)
+
+            # Mode 2: Chinese Polish (both default direct polish AND custom command polish)
+            p.locator('#mdAiModeSeg [data-mdaimode="polish_zh"]').click()
+            default_btn_text = p.locator("#mdAiRunBtn").inner_text()
+            with p.expect_response("**/api/draft/transform"):
+                p.locator("#mdAiRunBtn").click()
+            p.locator("#mdAiCommandInput").fill("语气更克制客观")
+            cmd_btn_text = p.locator("#mdAiRunBtn").inner_text()
+            default_fallback_visible = p.locator("#mdAiDefaultPolishBtn").is_visible()
+            with p.expect_response("**/api/draft/transform"):
+                p.locator("#mdAiRunBtn").click()
+            polish_modes_ok = (
+                "默认" in default_btn_text
+                and "命令" in cmd_btn_text
+                and default_fallback_visible
+                and any(c["action"] == "polish_zh" and c["cmd"] == "" for c in seen_transform_calls)
+                and any(c["action"] == "polish_zh" and c["cmd"] == "语气更克制客观" for c in seen_transform_calls)
+            )
+
+            # Mode 3: Translate to Academic English -> Insert below selected sentence in IDEATION_OUTLINE.md
+            p.locator('#mdAiModeSeg [data-mdaimode="translate_en"]').click()
+            with p.expect_response("**/api/draft/transform"):
+                p.locator("#mdAiRunBtn").click()
+            p.locator('#zhTargetModeSeg [data-zhtarget="below_zh"]').click()
+            with p.expect_response("**/api/draft/insert"):
+                p.locator("#zhConfirmInsertBtn").click()
+            p.wait_for_timeout(120)
+            md_below_inserted = "**[学术英文 LaTeX]**" in (B / "IDEATION_OUTLINE.md").read_text(encoding="utf-8")
+
+            # Re-open via Writing Mode toolbar -> Translate -> Insert into LaTeX main.tex -> 1-click Undo
+            orig_b_main = b.read_text(encoding="utf-8")
+            p.evaluate("""() => {
+              const ed = document.getElementById('editor');
+              const idx = ed.value.indexOf('研究主题');
+              const end = ed.value.indexOf('\\n', idx);
+              ed.focus();
+              ed.setSelectionRange(idx, end > idx ? end : idx + 12);
+            }""")
+            p.locator("#wsModeWritingBtn").click()
+            expect(p.locator("#wqZhBridgeBtn")).to_be_visible()
+            p.locator("#wqZhBridgeBtn").click()
+            expect(studio).to_be_visible()
+            p.locator('#mdAiModeSeg [data-mdaimode="translate_en"]').click()
+            with p.expect_response("**/api/draft/transform"):
+                p.locator("#mdAiRunBtn").click()
+            p.locator('#zhTargetModeSeg [data-zhtarget="latex_target"]').click()
+            with p.expect_response("**/api/draft/insert"):
+                p.locator("#zhConfirmInsertBtn").click()
+            expect(p.locator("#currentFile")).to_have_text("main.tex", timeout=5000)
+            tex_inserted = "Physics-gated diffusion suppresses low-dose CT hallucinations" in b.read_text(encoding="utf-8")
+            undo_toast_btn = p.locator(".zh-toast-undo-btn").last
+            expect(undo_toast_btn).to_be_visible()
+            with p.expect_response("**/api/file/undo-batch"):
+                undo_toast_btn.click()
+            p.wait_for_timeout(150)
+            tex_reverted = b.read_text(encoding="utf-8") == orig_b_main
+            p.unroute("**/api/draft/transform", mock_zh_transform)
+
+            log(
+                "zh_draft_bridge_v05",
+                {
+                    "chatMenuOk": chat_save_outline_visible,
+                    "editorMenuOk": ed_ai_btn_visible,
+                    "morphDockOk": morph_ok,
+                    "assistWriteOk": any(
+                        c["action"] == "assist_write" and "扩写" in c["cmd"] for c in seen_transform_calls
+                    ),
+                    "polishModesOk": polish_modes_ok,
+                    "insertBelowMdOk": md_below_inserted,
+                    "insertLatexOk": tex_inserted,
+                    "undoLatexOk": tex_reverted,
+                },
+            )
+
+            p.locator("#wsModeFullBtn").click()
+            navigate(p, "main.tex")
+            p.locator("#aiTabReview").click()
+            log(
+                "ideation_and_guides_v04",
+                {
+                    "faviconOk": fav_status == 200,
+                    "guidesModalOk": True,
+                    "ideationTurnAndStageOk": stage2_active,
+                    "ideationExportMdOk": ideation_md_exported,
+                },
+            )
             p.evaluate("""()=>{
               const baseFetch=window.fetch.bind(window);
               window.fetch=async(...args)=>{

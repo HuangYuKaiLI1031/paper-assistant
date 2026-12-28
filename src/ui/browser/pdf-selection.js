@@ -343,6 +343,9 @@ function placePdfMenu() {
 function updatePdfMenu() {
   const menu = $("selActionMenu");
   const { snap, index, range } = pdfPick;
+  if (typeof setSelectionActionMenuVariant === "function") {
+    setSelectionActionMenuVariant("default");
+  }
   menu.classList.add("pdf-range-active");
   $("selSourceBtn").hidden = false;
   const [first, last] = selectedPdfGroups(pdfPick);

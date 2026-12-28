@@ -98,9 +98,12 @@ async function loadDocumentText(
   return { text: readFileSync(abs, "utf8").replace(/\r\n?/g, "\n"), label: rel };
 }
 
-function stripTexMarkupForProof(raw: string): string {
-  return raw
-    .replace(/(?<!\\)%[^\n]*/g, "")
+function stripTexMarkupForProof(raw: string, label = ""): string {
+  const isTex =
+    /\.tex$/i.test(label) ||
+    /\\(?:documentclass|begin\{|section\*?\{|usepackage\b|textbf\{|cite\{)/.test(raw);
+  const withoutComments = isTex ? raw.replace(/(?<!\\)%[^\n]*/g, "") : raw;
+  return withoutComments
     .replace(/\\(?:textbf|textit|emph|text|mathrm|mathbf)\{([^{}]*)\}/g, "$1")
     .replace(/~/g, " ");
 }
@@ -212,8 +215,8 @@ export async function compareAcceptedVsProof(params: {
   const accDoc = await loadDocumentText(params.paperDir, params.accepted);
   const prfDoc = await loadDocumentText(params.paperDir, params.proof);
 
-  const accText = stripTexMarkupForProof(accDoc.text);
-  const prfText = stripTexMarkupForProof(prfDoc.text);
+  const accText = stripTexMarkupForProof(accDoc.text, accDoc.label);
+  const prfText = stripTexMarkupForProof(prfDoc.text, prfDoc.label);
 
   const findings: ProofFindingItem[] = [];
   let seq = 0;
@@ -265,7 +268,7 @@ export async function compareAcceptedVsProof(params: {
     const prfCount = prfNegCountByAbs.get(neg.absNum) ?? 0;
     if (prfCount < accCount) {
       // Check if positive version appears in proof
-      const posRe = new RegExp(`(?<![\\d.-−])${neg.absNum.replace(".", "\\.")}(?![\\d.])`);
+      const posRe = new RegExp(`(?<![\\d.−-])${neg.absNum.replace(/\./g, "\\.")}(?![\\d.])`);
       const posMatch = prfText.match(posRe);
       if (posMatch) {
         reportedAbs.add(neg.absNum);

@@ -866,6 +866,75 @@ const routes: Record<string, z.ZodType> = {
       .optional(),
   }),
   "/api/p2/archive/verify": base.extend({ archiveDirRel: relativePath }),
+  "/api/ideation/save": base.extend({
+    stage: z.number().int().min(1).max(5).optional(),
+    language: z.enum(["zh", "en"]).optional(),
+    blueprintPatch: z.record(z.string(), z.unknown()).optional(),
+    reset: flag,
+    ifUpdatedAt: z.number().int().nonnegative().optional(),
+  }),
+  "/api/ideation/turn": agent.extend({
+    message: z.string().trim().min(1).max(8000),
+    stage: z.number().int().min(1).max(5).optional(),
+    language: z.enum(["zh", "en"]).optional(),
+    mode: z.enum(["auto", "offline"]).optional(),
+    allowOfflineFallback: flag,
+  }),
+  "/api/ideation/export-outline": base.extend({
+    writeRootCopy: flag,
+  }),
+  "/api/ideation/scaffold": base.extend({
+    previewOnly: flag,
+    overwrite: flag,
+  }),
+  "/api/draft/targets": base.extend({
+    selectedText: z.string().max(16384).optional(),
+    enclosingHeading: z.string().max(512).optional(),
+    sourceFile: relativePath.optional(),
+    activeTex: tex.optional(),
+  }),
+  "/api/draft/transform": agent.extend({
+    action: z.enum(["assist_write", "polish_zh", "translate_en"]),
+    text: z
+      .string()
+      .min(1)
+      .max(16384)
+      .refine((v) => !!v.trim()),
+    inputKind: z.enum(["auto", "outline", "paragraph"]).optional(),
+    context: z.string().max(16384).optional(),
+    enclosingHeading: z.string().max(512).optional(),
+    sourceFile: relativePath.optional(),
+    activeTex: tex.optional(),
+    sourceKind: z.enum(["markdown_editor", "markdown_preview", "chat", "tex_editor", "other"]).optional(),
+    userInstruction: z.string().max(2000).optional(),
+    mode: z.enum(["auto", "offline"]).optional(),
+    allowOfflineFallback: flag,
+  }),
+  "/api/draft/insert": base.extend({
+    targetMode: z.enum(["outline", "below_zh", "replace_selection", "latex_target"]),
+    content: z
+      .string()
+      .min(1)
+      .max(65536)
+      .refine((v) => !!v.trim()),
+    contentLang: z.enum(["zh", "en_latex"]),
+    sourceText: z.string().max(32768).optional(),
+    sourceFile: relativePath.optional(),
+    sourceVersion: fileHash.optional(),
+    selectionStart: z.number().int().nonnegative().optional(),
+    selectionEnd: z.number().int().nonnegative().optional(),
+    outlineFile: relativePath.regex(/\.md$/i).optional(),
+    outlineSectionId: z.string().max(256).optional(),
+    includeSourceZh: flag,
+    targetTexFile: tex.optional(),
+    targetSectionId: z.string().max(256).optional(),
+    placementMode: z.enum(["replace_placeholder", "append_section", "cursor_offset"]).optional(),
+    cursorOffset: z.number().int().nonnegative().optional(),
+    keepZhComment: flag,
+    highlightChange: flag,
+    confirmFactWarning: flag,
+    previewOnly: flag,
+  }),
   "/api/file": editableFile,
   "/api/config/paper": paperUpdate,
   "/api/config/global": globalUpdate,
@@ -937,9 +1006,15 @@ export function validateEndpoint(req: IncomingMessage, res: ServerResponse): URL
   }
   if (
     req.method === "GET" &&
-    ["/", "/health", "/ui/workbench.js", "/ui/workbench.css", "/ui/annotation.css", "/ui/client.js"].includes(
-      url.pathname,
-    )
+    [
+      "/",
+      "/favicon.ico",
+      "/health",
+      "/ui/workbench.js",
+      "/ui/workbench.css",
+      "/ui/annotation.css",
+      "/ui/client.js",
+    ].includes(url.pathname)
   )
     return url;
   if (req.method !== "GET" && req.method !== "POST") throw new AppError(405, "不支持的操作");

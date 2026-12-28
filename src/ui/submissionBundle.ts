@@ -1080,8 +1080,9 @@ export async function planSubmissionBundle(params: {
   if (params.signal?.aborted) throw new AppError(499, "交付包检查已取消");
   const cfg = loadPaperProjectConfig(params.paperDir);
   const savedBundleCfg = loadBundleConfig(params.paperDir);
-  const journalId = params.journalId || cfg.targetJournalId || "ieee-tmi";
-  const journal = getJournalById(journalId);
+  const rawJournalId = (params.journalId ?? cfg.targetJournalId ?? "").trim();
+  const journalId = rawJournalId || "general";
+  const journal = rawJournalId ? getJournalById(rawJournalId) : undefined;
   const stage: SubmissionStage = params.stage ?? cfg.submissionStage ?? "initial";
   const articleType: SubmissionArticleType = params.articleType ?? cfg.submissionArticleType ?? "regular";
 

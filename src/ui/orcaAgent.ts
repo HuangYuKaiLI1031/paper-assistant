@@ -2223,3 +2223,58 @@ export async function generateBatchAnnotationSuggestions(params: {
   const { replyText: _, ...meta } = turn;
   return { ...checked, ...meta, savedTokens: params.savedByWindowing ?? 0 };
 }
+
+export async function executeIdeationAgentTurn(params: {
+  prompt: string;
+  fallbackFullPrompt?: string;
+  preferredSessionId?: string;
+  preferredAgent?: string;
+  inlineModelSpec?: Partial<TaskRoleModelSpec>;
+  workspaceId?: string;
+  paperDir?: string;
+  signal?: AbortSignal;
+}): Promise<{
+  replyText: string;
+  sessionId: string;
+  agent: string;
+  modelLabel: string;
+  promptTokens: number;
+  completionTokens: number;
+}> {
+  try {
+    return await executeTurnOnSession({
+      tier: "deep",
+      taskRole: "chat",
+      inlineModelSpec: params.inlineModelSpec,
+      prompt: params.prompt,
+      preferredSessionId: params.preferredSessionId,
+      preferredAgent: params.preferredAgent,
+      workspaceId: params.workspaceId,
+      paperDir: params.paperDir,
+      timeoutMs: 110_000,
+      signal: params.signal,
+    });
+  } catch (err) {
+    // If a stored ideation sessionId expired in Orca, transparently spin up a fresh session with full blueprint history
+    if (
+      params.preferredSessionId &&
+      params.preferredSessionId !== "auto" &&
+      err instanceof AppError &&
+      err.status === 409
+    ) {
+      return await executeTurnOnSession({
+        tier: "deep",
+        taskRole: "chat",
+        inlineModelSpec: params.inlineModelSpec,
+        prompt: params.fallbackFullPrompt || params.prompt,
+        preferredSessionId: "auto",
+        preferredAgent: params.preferredAgent,
+        workspaceId: params.workspaceId,
+        paperDir: params.paperDir,
+        timeoutMs: 110_000,
+        signal: params.signal,
+      });
+    }
+    throw err;
+  }
+}

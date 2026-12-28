@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
 import { parseBibEntries } from "../lib/citations.js";
 import { AppError, resolveUnder, withFileLocks, writeJson } from "../lib/files.js";
 import { loadPaperProjectConfig } from "./configManager.js";
@@ -378,7 +379,7 @@ export function inspectChineseManuscript(params: {
     try {
       const entry = entryFor(params.paperDir, params.entryTex, cfg.mainTexFile, texFiles);
       orderedTex = dependencyGraph(params.paperDir, entry, (abs) => {
-        const rel = abs.slice(params.paperDir.length + 1).replace(/\\/g, "/");
+        const rel = path.relative(params.paperDir, abs).replace(/\\/g, "/");
         return readFileText(rel);
       }).files;
     } catch {
@@ -505,10 +506,25 @@ export function inspectChineseManuscript(params: {
       );
     }
   }
+  const parseOverrideInt = (raw?: string): number | undefined => {
+    if (!raw) return undefined;
+    const m = raw.match(/\d+/);
+    const n = m ? Number(m[0]) : NaN;
+    return Number.isFinite(n) && n > 0 ? n : undefined;
+  };
+  const parseOverrideBool = (raw?: string): boolean | undefined => {
+    if (!raw) return undefined;
+    if (/^(?:true|1|yes|required|必选|需要|开启)$/i.test(raw.trim()) || /要求|必选|开启|双语|包含/.test(raw))
+      return !/不要求|无需|关闭|免/.test(raw);
+    if (/^(?:false|0|no|none|关闭|不要求|无需)$/i.test(raw.trim()) || /不要求|无需|关闭|免/.test(raw))
+      return false;
+    return undefined;
+  };
+
   const effectiveMaxZh =
-    profile.institutionOverlay?.abstractZhMaxChars && !profile.overrides.abstractZhMaxChars
-      ? profile.institutionOverlay.abstractZhMaxChars
-      : preset.abstractZhMaxChars;
+    parseOverrideInt(profile.overrides.abstractZhMaxChars?.effectiveValue) ??
+    profile.institutionOverlay?.abstractZhMaxChars ??
+    preset.abstractZhMaxChars;
   if (zhAbstractChars > effectiveMaxZh) {
     absIssues.push(`中文摘要约 ${zhAbstractChars} 字，超过当前参考上限 ${effectiveMaxZh} 字`);
   }
@@ -526,11 +542,20 @@ export function inspectChineseManuscript(params: {
     );
   }
 
+  const effectiveRequireToc =
+    parseOverrideBool(profile.overrides.requireToc?.effectiveValue) ??
+    profile.institutionOverlay?.requireToc ??
+    profile.requireToc;
+  const effectiveRequireBilingualCaptions =
+    parseOverrideBool(profile.overrides.requireBilingualCaptions?.effectiveValue) ??
+    profile.institutionOverlay?.requireBilingualCaptions ??
+    profile.requireBilingualCaptions;
+
   const capIssues: string[] = [];
-  if (profile.requireToc && !hasTableOfContents) {
+  if (effectiveRequireToc && !hasTableOfContents) {
     capIssues.push("当前学位论文配置要求目录页，但未检测到 \\tableofcontents");
   }
-  if (profile.requireBilingualCaptions && totalCaptions > 0 && bilingualCaptionCount < totalCaptions) {
+  if (effectiveRequireBilingualCaptions && totalCaptions > 0 && bilingualCaptionCount < totalCaptions) {
     capIssues.push(
       `当前配置要求中英双语图题/表题，共发现 ${totalCaptions} 处图/表标题，其中仅 ${bilingualCaptionCount} 处使用双语命令（\\bicaption / \\ecaption）`,
     );
@@ -555,8 +580,15 @@ export function inspectChineseManuscript(params: {
     }
   }
 
+  const rawOverrideBibVer = profile.overrides.bibStandardVersion?.effectiveValue || "";
+  const effectiveBibVer: ChineseBibStandardVersion = /2015/.test(rawOverrideBibVer)
+    ? "GBT7714-2015"
+    : /2025/.test(rawOverrideBibVer)
+      ? "GBT7714-2025"
+      : (profile.institutionOverlay?.bibStandardVersion ?? profile.bibStandardVersion);
+
   const bibIssues: string[] = [];
-  if (profile.bibStandardVersion === "GBT7714-2025" && [...detectedStyles].some((s) => /2015/i.test(s))) {
+  if (effectiveBibVer === "GBT7714-2025" && [...detectedStyles].some((s) => /2015/i.test(s))) {
     bibIssues.push(
       `项目已选定 GB/T 7714—2025，但源稿仍加载 2015 版参考文献样式（${[...detectedStyles].join(", ")}），请核对期刊/院校是否已切至 2025 新标`,
     );
@@ -599,7 +631,7 @@ export function inspectChineseManuscript(params: {
       issues: capIssues,
     },
     bibliographyAudit: {
-      configuredVersion: profile.bibStandardVersion,
+      configuredVersion: effectiveBibVer,
       detectedStyles: [...detectedStyles],
       chineseBibEntries,
       issues: bibIssues,

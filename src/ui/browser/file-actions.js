@@ -60,6 +60,38 @@ function getTemplateContent(tpl, filePath) {
       "",
     ].join("\n");
   }
+  if (tpl === "outline-zh") {
+    return [
+      "# 论文写作大纲与中文草稿：" + title,
+      "",
+      "> 提示：在任意章节下写好中文大纲或中文段落后，**直接鼠标划词选中中文**，即可弹出「中文润色」与「翻译学术英文」，并一键插入大纲、中文正下方或对应 LaTeX 章节。",
+      "",
+      "## 逐节写作大纲与中文初稿",
+      "",
+      "### `main.tex` — Abstract / 摘要",
+      "- **[背景]** 交代领域核心问题与实际场景价值。",
+      "- **[痛点]** 指出当前主流方法在关键约束下的失效机制。",
+      "- **[方法]** 一句话概括本文提出的核心机制。",
+      "- **[结果]** 填入真实基准上的核心指标提升（待实测补充）。",
+      "",
+      "### `sections/introduction.tex` — Introduction / 引言 (`\\label{sec:intro}`)",
+      "- **[背景铺垫]** ",
+      "- **[研究空缺]** ",
+      "- **[核心主张与贡献]** ",
+      "",
+      "### `sections/method.tex` — Method / 方法设计 (`\\label{sec:method}`)",
+      "- **[总体架构]** ",
+      "- **[核心模块与公式]** ",
+      "",
+      "### `sections/experiments.tex` — Experiments / 实验与分析 (`\\label{sec:exp}`)",
+      "- **[实验设置与基线]** ",
+      "- **[主实验与消融结论]** ",
+      "",
+      "### `sections/conclusion.tex` — Discussion & Limitations / 讨论与局限 (`\\label{sec:conclusion}`)",
+      "- **[结论与诚实边界]** ",
+      "",
+    ].join("\n");
+  }
   if (tpl === "review") {
     return "# Review Notes — " + title + "\n\n## Summary\n\n## Major Issues\n- \n\n## Minor Issues\n- \n";
   }
@@ -276,7 +308,19 @@ function setWorkspaceTaskMode(mode, silent = false) {
   const pdfScrollTop = pdfBox ? pdfBox.scrollTop : 0;
 
   layout.workspaceMode = mode;
-  if (mode === "writing") {
+  if (mode === "ideation") {
+    layout.showSidebar = false;
+    layout.showEditor = true;
+    layout.showPreview = true;
+    layout.showCompare = false;
+    layout.showAi = true;
+    layout.editorFlex = 0.88;
+    layout.previewFlex = 0.92;
+    layout.aiFlex = 1.15;
+    if (state.previewMode === "img" && state.activePdf) setPreviewMode("pdf");
+    switchAiSubTab("ideation");
+    if (compactScreen.matches) selectPane("aiPane");
+  } else if (mode === "writing") {
     layout.showSidebar = false;
     layout.showEditor = true;
     layout.showPreview = true;
@@ -357,7 +401,8 @@ function setWorkspaceTaskMode(mode, silent = false) {
 
   if (!silent) {
     const labels = {
-      writing: "写作模式（宽屏源码 + PDF + 顶部写作工具栏：提纲/术语/引用证据/三线表/AI 助写）",
+      ideation: "构思模式（5 步多轮对话定方向、假设翻转、核心图表骨架与逐节论文大纲）",
+      writing: "写作模式（宽屏源码 + PDF + 顶部写作工具栏：锦囊/提纲/术语/引用证据/三线表/AI 助写）",
       figure: "图表模式（插图预览与绘图修改助手）",
       review: "审阅模式（源码、PDF R1 标记与审阅队列联动）",
       submission: "投稿与返修工作台（合规核查 · 交付包 · 投稿材料 · 返修三件套 · Agent 助手）",
@@ -390,7 +435,10 @@ function syncWritingQuickBarVisibility() {
   if (!bar) return;
   const show = layout.workspaceMode === "writing";
   bar.hidden = !show;
-  if (show) updateWritingQuickWordCount();
+  if (show) {
+    updateWritingQuickWordCount();
+    if (typeof updateContextualWritingGuidePill === "function") updateContextualWritingGuidePill();
+  }
 }
 
 let wqWordCountTimer = 0;
@@ -422,6 +470,13 @@ if ($("wqEvidenceBtn")) {
 if ($("wqTableBtn")) {
   $("wqTableBtn").onclick = () => void openToolsAtTab("table");
 }
+if ($("wqZhBridgeBtn")) {
+  $("wqZhBridgeBtn").onclick = () => {
+    if (typeof triggerEditorZhBridgeQuickAction === "function") {
+      triggerEditorZhBridgeQuickAction("assist_write");
+    }
+  };
+}
 if ($("wqAiPolishBtn")) {
   $("wqAiPolishBtn").onclick = () => {
     const ed = $("editor");
@@ -448,6 +503,12 @@ if ($("wqAiLogicBtn")) {
   };
 }
 
+if ($("wsModeIdeationBtn")) {
+  $("wsModeIdeationBtn").onclick = () => {
+    recordRecentTask("mode:ideation", "切换至构思模式");
+    setWorkspaceTaskMode("ideation");
+  };
+}
 $("wsModeWritingBtn").onclick = () => {
   recordRecentTask("mode:writing", "切换至写作模式");
   setWorkspaceTaskMode("writing");
@@ -491,6 +552,46 @@ let cmdRenderedActions = [];
 
 function getCommandRegistry() {
   const cmds = [
+    {
+      id: "mode:ideation",
+      group: "工作区模式",
+      label: "切换至构思模式（多轮对话定方向、图表骨架与逐节大纲）",
+      keywords: "ideation outline 构思 选题 灵感 大纲 假设翻转 bit-flip",
+      run: () => setWorkspaceTaskMode("ideation"),
+    },
+    {
+      id: "draft:ai-assist",
+      group: "AI 写作辅助",
+      label: "打开 Markdown AI 写作辅助（基于选段提示词扩写/改写/续写）",
+      keywords: "ai assist write expand rewrite markdown 辅助写作 扩写 改写 续写 提示词",
+      run: () => {
+        if (typeof triggerEditorZhBridgeQuickAction === "function") {
+          triggerEditorZhBridgeQuickAction("assist_write");
+        }
+      },
+    },
+    {
+      id: "draft:zh-to-en",
+      group: "AI 写作辅助",
+      label: "中文大纲/段落 → 翻译为学术英文 LaTeX 并选择插入位置",
+      keywords: "chinese translate english latex outline markdown 中文 大纲 草稿 翻译 英文 落稿 插入",
+      run: () => {
+        if (typeof triggerEditorZhBridgeQuickAction === "function") {
+          triggerEditorZhBridgeQuickAction("translate_en");
+        }
+      },
+    },
+    {
+      id: "draft:zh-polish",
+      group: "AI 写作辅助",
+      label: "中文大纲/段落 → 中文学术润色（支持默认润色或自定义命令）",
+      keywords: "chinese polish expand outline markdown 中文 润色 扩写 大纲 草稿",
+      run: () => {
+        if (typeof triggerEditorZhBridgeQuickAction === "function") {
+          triggerEditorZhBridgeQuickAction("polish_zh");
+        }
+      },
+    },
     {
       id: "mode:writing",
       group: "工作区模式",
@@ -607,6 +708,15 @@ function getCommandRegistry() {
       run: () => $("toggleSidebarBtn").click(),
     },
     {
+      id: "tool:guides",
+      group: "学术工具",
+      label: "打开学术写作与科研绘图精华锦囊（各章节要诀 + 绘图十诫）",
+      keywords: "guide tutorial cars ccc 锦囊 教程 摘要 引言 方法 绘图 十诫",
+      run: () => {
+        if (typeof openAcademicGuidesModal === "function") void openAcademicGuidesModal("all", "");
+      },
+    },
+    {
       id: "tool:outline",
       group: "学术工具",
       label: "打开反向提纲与贡献证据对照",
@@ -646,6 +756,26 @@ function getCommandRegistry() {
       run: async () => {
         await $("openToolsBtn").onclick();
         switchToolsTab("bib");
+      },
+    },
+    {
+      id: "tool:evidence",
+      group: "学术工具",
+      label: "打开论断原文证据绑定与引用撤稿监控",
+      keywords: "evidence claim citation 论断 证据 页码 原文",
+      run: async () => {
+        await $("openToolsBtn").onclick();
+        if ($("toolPanelEvidence")) switchToolsTab("evidence");
+      },
+    },
+    {
+      id: "tool:plot",
+      group: "学术工具",
+      label: "打开免 Illustrator 本地可复现科研制图 (SVG/PDF)",
+      keywords: "plot chart svg figure 可复现 制图 折线 柱状 散点 箱线",
+      run: async () => {
+        await $("openToolsBtn").onclick();
+        if ($("toolPanelPlot")) switchToolsTab("plot");
       },
     },
     {
@@ -719,6 +849,27 @@ function getCommandRegistry() {
       run: () => $("gitVersionBtn").click(),
     },
     {
+      id: "act:corpus",
+      group: "投稿与版本",
+      label: "打开学术参考库与目标期刊写作风格提炼",
+      keywords: "corpus arxiv reference style 参考库 文献 风格 提炼",
+      run: () => $("openCorpusBtn")?.click(),
+    },
+    {
+      id: "act:workspaces",
+      group: "入门与环境",
+      label: "打开论文库与多工作区管理",
+      keywords: "workspace library 论文库 目录 切换 关联代码",
+      run: () => $("manageWsBtn")?.click(),
+    },
+    {
+      id: "act:scheduler",
+      group: "入门与环境",
+      label: "打开后台任务调度与 Token 省流统计",
+      keywords: "scheduler task token 调度 队列 省流 统计",
+      run: () => $("schedulerHubBtn")?.click(),
+    },
+    {
       id: "act:env-check",
       group: "入门与环境",
       label: "运行本地环境能力自检（TeX / Poppler / Orca / Git）",
@@ -762,6 +913,7 @@ function getCommandRegistry() {
   for (const f of state.texFiles || []) pushFileCmd(f, "paper");
   for (const f of state.bibFiles || []) pushFileCmd(f, "paper");
   for (const f of state.mdFiles || []) pushFileCmd(f, "paper");
+  for (const f of (state.pdfFiles || []).slice(0, 30)) pushFileCmd(f, "paper");
   for (const f of (state.assetFiles || []).slice(0, 60)) pushFileCmd(f, "paper");
   for (const f of (state.codeFiles || []).slice(0, 60)) pushFileCmd(f, "code");
   return cmds;

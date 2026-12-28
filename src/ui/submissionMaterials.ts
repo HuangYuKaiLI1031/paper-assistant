@@ -146,6 +146,7 @@ const AI_TASK_KINDS = new Set<ScheduledTaskKind>([
   "review-followup",
   "illustrator-edit",
   "batch-annotate-suggest",
+  "ideation-turn",
 ]);
 
 function materialsStorePath(paperDir: string): string {
@@ -582,8 +583,9 @@ export function inspectSubmissionMaterials(params: {
 }): SubmissionMaterialsReport {
   if (params.signal?.aborted) throw new AppError(499, "投稿材料核查已取消");
   const cfg = loadPaperProjectConfig(params.paperDir);
-  const journalId = params.journalId || cfg.targetJournalId || "ieee-tmi";
-  const journal = getJournalById(journalId);
+  const rawJournalId = (params.journalId ?? cfg.targetJournalId ?? "").trim();
+  const journalId = rawJournalId || "general";
+  const journal = rawJournalId ? getJournalById(rawJournalId) : undefined;
   const stage: SubmissionStage = params.stage ?? cfg.submissionStage ?? "initial";
   const articleType: SubmissionArticleType = params.articleType ?? cfg.submissionArticleType ?? "regular";
 
@@ -636,7 +638,7 @@ export function inspectSubmissionMaterials(params: {
     journal?.category === "conference" && (stage === "initial" || stage === "discussion");
   const baseBasis = {
     venueId: journalId,
-    venueName: journal?.name || journalId,
+    venueName: journal?.name || (rawJournalId ? journalId : "通用学术稿件（未设置目标刊会）"),
     stage,
     articleType,
     sourceUrl: journal?.officialSourceUrl,

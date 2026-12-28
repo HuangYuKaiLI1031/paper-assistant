@@ -11,6 +11,7 @@ const distEntry = path.join(repoRoot, "dist", "index.js").replace(/\\/g, "/");
 const globalAgentsSkillsDir = path.join(os.homedir(), ".agents", "skills");
 
 const skillNames = [
+  "paper-ideation",
   "latex-polish",
   "latex-build-fix",
   "paper-team",

@@ -1308,6 +1308,7 @@ export async function exportSynchronizedRevisionTriplet(params: {
     const markedEntryAbs = resolveUnder(markedDirAbs, entryFile);
     let cleanPdfAbs: string | null = null;
     let markedPdfAbs: string | null = null;
+    let pdfsDeliverable = true;
     const engine = params.engine ?? "xelatex";
 
     if (params.compilePdf) {
@@ -1321,6 +1322,7 @@ export async function exportSynchronizedRevisionTriplet(params: {
       if (!cleanComp.success || !cleanComp.pdfPath) {
         throw new AppError(422, `清稿编译失败：${cleanComp.errors[0] || "未知错误"}`);
       }
+      if (cleanComp.deliverable === false) pdfsDeliverable = false;
       cleanPdfAbs = cleanComp.pdfPath;
 
       const markedComp = await compileLatex({
@@ -1333,6 +1335,7 @@ export async function exportSynchronizedRevisionTriplet(params: {
       if (!markedComp.success || !markedComp.pdfPath) {
         throw new AppError(422, `标记稿编译失败：${markedComp.errors[0] || "未知错误"}`);
       }
+      if (markedComp.deliverable === false) pdfsDeliverable = false;
       markedPdfAbs = markedComp.pdfPath;
     }
 
@@ -1351,7 +1354,7 @@ export async function exportSynchronizedRevisionTriplet(params: {
             lr.lineStart !== null
               ? lr.lineStart === lr.lineEnd
                 ? `L${lr.lineStart}`
-                : `L${lr.lineStart}–L${lr.lineEnd}`
+                : `L${lr.lineStart}--L${lr.lineEnd}`
               : `L${loc.boundLineStart}`;
           let pageLabel = "";
           if (cleanPdfAbs) {
@@ -1435,10 +1438,11 @@ export async function exportSynchronizedRevisionTriplet(params: {
 
     texLines.push("\\end{document}", "");
     const joinedRespTex = texLines.join("\n");
-    const finalRespTex =
-      /[\u4e00-\u9fff]/.test(joinedRespTex) && engine !== "pdflatex"
-        ? joinedRespTex.replace("\\usepackage{xcolor}", "\\usepackage[UTF8]{ctex}\n\\usepackage{xcolor}")
-        : joinedRespTex;
+    const respHasCjk = /[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/.test(joinedRespTex);
+    const respEngine = respHasCjk && engine === "pdflatex" ? "xelatex" : engine;
+    const finalRespTex = respHasCjk
+      ? joinedRespTex.replace("\\usepackage{xcolor}", "\\usepackage[UTF8]{ctex}\n\\usepackage{xcolor}")
+      : joinedRespTex;
 
     const responseMdAbs = path.join(responseDirAbs, "response_letter.md");
     const responseTexAbs = path.join(responseDirAbs, "response_letter.tex");
@@ -1449,7 +1453,7 @@ export async function exportSynchronizedRevisionTriplet(params: {
     if (params.compilePdf) {
       const respComp = await compileLatex({
         texFile: responseTexAbs,
-        engine,
+        engine: respEngine,
         useLatexmk: true,
         isolated: true,
         signal: params.signal,
@@ -1457,10 +1461,11 @@ export async function exportSynchronizedRevisionTriplet(params: {
       if (!respComp.success || !respComp.pdfPath) {
         throw new AppError(422, `回复信 PDF 编译失败：${respComp.errors[0] || "未知错误"}`);
       }
+      if (respComp.deliverable === false) pdfsDeliverable = false;
       responsePdfAbs = respComp.pdfPath;
     }
 
-    const deliverable = roundView.summary.readyForTripletExport;
+    const deliverable = roundView.summary.readyForTripletExport && pdfsDeliverable;
     const manifestPathAbs = path.join(exportDirAbs, "revision-manifest.json");
     writeJson(manifestPathAbs, {
       schemaVersion: 1,

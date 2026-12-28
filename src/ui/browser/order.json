@@ -23,6 +23,8 @@
   "tools.js",
   "p2-tools.js",
   "submission.js",
+  "ideation.js",
+  "zh-draft.js",
   "icons.js",
   "accessibility.js",
   "main.js"

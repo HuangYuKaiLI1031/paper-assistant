@@ -833,6 +833,25 @@ function applySynchronousTableInsertToEditor(rawTableLatex) {
   return { finalTableLatex: txt, notes };
 }
 
+async function persistUpdatedEntryPreambleIfNeeded(plan) {
+  if (!plan || !plan.entryTexFile || typeof plan.updatedEntryTex !== "string") return false;
+  if (state.activeScope === "paper" && state.activeFile === plan.entryTexFile) return false;
+  try {
+    const stRes = await fetch("/api/file?stat=1&scope=paper&path=" + encodeURIComponent(plan.entryTexFile));
+    const stData = await stRes.json();
+    if (!stRes.ok || !stData.version) return false;
+    const saveRes = await client.save({
+      path: plan.entryTexFile,
+      scope: "paper",
+      version: stData.version,
+      content: plan.updatedEntryTex,
+    });
+    return saveRes.ok;
+  } catch {
+    return false;
+  }
+}
+
 $("toolTableInsertBtn").onclick = async () => {
   if (boundTableSource && !(await verifyBoundTableFresh(true))) return;
   if (state.activeScope !== "paper" || !/\.tex$/i.test(state.activeFile || "")) {
@@ -847,8 +866,8 @@ $("toolTableInsertBtn").onclick = async () => {
   stopTableFreshnessWatch();
   $("academicToolsModal").classList.remove("open");
 
-  if (metaToBind) {
-    notes.push("已绑定数据源追踪");
+  if (metaToBind || !/\\documentclass\b/.test($("editor").value)) {
+    if (metaToBind) notes.push("已绑定数据源追踪");
     void fetch("/api/tools/table-insert-plan", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -856,9 +875,31 @@ $("toolTableInsertBtn").onclick = async () => {
         targetTexFile,
         targetTexContent: "",
         tableLatex: finalTableLatex,
-        registerBinding: metaToBind,
+        ...(metaToBind ? { registerBinding: metaToBind } : {}),
       }),
-    }).catch(() => {});
+    })
+      .then(async (r) => (r.ok ? r.json() : null))
+      .then(async (plan) => {
+        if (!plan || !plan.ok) return;
+        if (
+          plan.finalTableLatex &&
+          plan.finalTableLatex !== finalTableLatex &&
+          state.activeFile === targetTexFile
+        ) {
+          const cur = $("editor").value;
+          const idx = cur.lastIndexOf(finalTableLatex);
+          if (idx >= 0) {
+            $("editor").value =
+              cur.slice(0, idx) + plan.finalTableLatex + cur.slice(idx + finalTableLatex.length);
+            updateLineNumbers();
+            updateDirtyState();
+          }
+        }
+        if (await persistUpdatedEntryPreambleIfNeeded(plan)) {
+          showToast("主稿 " + plan.entryTexFile + " 导言区已自动补齐所需宏包", "ok", 2600);
+        }
+      })
+      .catch(() => {});
   }
 
   showToast(
@@ -1900,6 +1941,7 @@ $("toolPlotInsertLatexBtn").onclick = async () => {
     const plan = await res.json();
     if (res.ok && plan.ok) {
       ed.value = plan.updatedTargetTex;
+      await persistUpdatedEntryPreambleIfNeeded(plan);
     } else {
       ed.value = docText.slice(0, cursor) + "\n" + lastPlotLatexSnippet + "\n" + docText.slice(cursor);
     }

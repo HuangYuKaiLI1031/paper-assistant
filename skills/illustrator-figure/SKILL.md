@@ -50,6 +50,11 @@ the active artboard (`0, 0` = top-left corner; `PA.ab().width`, `PA.ab().height`
 Always group logical modules on clean named layers so the author can freely drag
 and fine-tune every vector object inside Illustrator afterwards.
 
+Apply publication visual design discipline across schematics and data panels:
+- **Salience Hierarchy (Bang Wong)**: Keep axes, frames, and grids muted (`0.5–0.75pt` neutral slate) so primary data curves or novel modules command visual contrast; encode categories redundantly (color + shape/dash) for grayscale and color-vision-deficiency safety.
+- **Direct Labeling & Arrow Semantics**: Label curves/modules directly inline when `<= 4` series to eliminate eye-jumping legend lookups, and use distinct arrow styles for data flow, gradient/loss supervision, and callout annotations.
+- **Perceptual Colormaps (Fabio Crameri)**: Never use rainbow/jet colormaps for continuous quantities; use perceptually uniform sequential (`viridis`/`cividis`) or zero-centered diverging palettes.
+
 ## 3. Color-Safe Harmonization, Two-Step Approval & LaTeX Export
 
 1. **Preserve scientific colors by default**: Call `illustrator_harmonize_style`

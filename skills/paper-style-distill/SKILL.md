@@ -26,7 +26,8 @@ Sample actual body prose and captions (skipping author affiliations, headers, an
 - **Methods / Experimental Setup**: Balance between high-level intuition and formal notation, how datasets, sample sizes, baselines, implementation details, and statistical tests are organized.
 - **Results**: Paragraph opening pattern (finding-first vs setup-first), active vs passive voice, tense transitions (past tense for experimental observations vs present tense for figure pointers and mathematical properties), uncertainty/error-bar reporting.
 - **Discussion & Limitations**: Claim calibration and hedging verbs (`demonstrates`, `indicates`, `suggests`), how clinical/practical implications and explicit limitations are bounded.
-- **Figure & Table Captions**: Headline phrase vs full declarative sentence, subpanel label style (`(a)`, `a,`, **a**), and self-contained reporting of metrics, units, sample sizes (`n`), and error-bar definitions.
+- **Figure & Table Captions**: Headline phrase vs full declarative sentence, Page-1 teaser vs architecture-figure placement norms, subpanel label style (`(a)`, `a,`, **a**), and self-contained reporting of metrics, units, sample sizes (`n`), and error-bar definitions.
+- **Math & Algorithmic Exposition**: How exemplars balance plain-language intuition before equations, inline vs display equation density, and algorithm box conventions.
 
 ## 3. Attribute Sample Evidence & Separate Habits from Official Rules
 

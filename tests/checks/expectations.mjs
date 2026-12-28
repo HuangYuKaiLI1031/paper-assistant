@@ -439,7 +439,7 @@ export function evaluate({
   }
   if (m) {
     expect("DIFF3", m.git_tree_19.success, "19 个源文件的 Git 差异成功生成");
-    expect("SKILL1", m.skills.installed.length === 6, "在隔离用户目录可安装六个技能");
+    expect("SKILL1", m.skills.installed.length === 7, "在隔离用户目录可安装七个技能");
     expect("SKILL2", m.skills.customizationsKept, "同名技能有本地修改时应默认保留");
     expect(
       "DIFF2",
@@ -648,6 +648,28 @@ export function evaluate({
         e.p2_workbench.venuesOk &&
         e.p2_workbench.proofAndArchiveOk,
       "学术工具箱扩展生态 P2 面板端到端可用：Zotero 离线 CSL-JSON 对照、CLAIM 检查表按研究类型隔离加载、离线合作者审阅包导出、多刊选刊转投比较、校样负号/作者顺序核查及只读归档",
+    );
+    expect(
+      "UI-IDEATION-GUIDES-V04",
+      e.ideation_and_guides_v04 &&
+        e.ideation_and_guides_v04.faviconOk &&
+        e.ideation_and_guides_v04.guidesModalOk &&
+        e.ideation_and_guides_v04.ideationTurnAndStageOk &&
+        e.ideation_and_guides_v04.ideationExportMdOk,
+      "工作台支持 Favicon 免鉴权加载、写作与科研绘图精华锦囊分类检索及 Esc 关闭、构思模式 5 步多轮对话推进蓝图并导出 IDEATION_OUTLINE.md",
+    );
+    expect(
+      "UI-ZH-DRAFT-BRIDGE-V05",
+      e.zh_draft_bridge_v05 &&
+        e.zh_draft_bridge_v05.chatMenuOk &&
+        e.zh_draft_bridge_v05.editorMenuOk &&
+        e.zh_draft_bridge_v05.morphDockOk &&
+        e.zh_draft_bridge_v05.assistWriteOk &&
+        e.zh_draft_bridge_v05.polishModesOk &&
+        e.zh_draft_bridge_v05.insertBelowMdOk &&
+        e.zh_draft_bridge_v05.insertLatexOk &&
+        e.zh_draft_bridge_v05.undoLatexOk,
+      "Markdown 选句弹出 AI 辅助按钮，进入可变浮动窗/停靠侧边栏双态面板（1.提示词辅助写作 2.默认或带命令中文润色 3.翻译学术英文），支持多向插入与一键撤销",
     );
     expect(
       "UI12",

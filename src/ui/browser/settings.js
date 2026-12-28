@@ -206,6 +206,7 @@ function renderInlineRoleBar(containerId, roleId, titlePrefix) {
 }
 
 function renderAllInlineRoleBars() {
+  renderInlineRoleBar("inlineRoleIdeation", "chat", "构思导师");
   renderInlineRoleBar("inlineRoleChat", "chat", "新会话模型");
   renderInlineRoleBar("inlineRoleReview", "full_review", "审阅模型");
   renderInlineRoleBar("inlineRoleIllustrator", "illustrator", "绘图模型");

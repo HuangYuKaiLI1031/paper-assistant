@@ -645,7 +645,13 @@ export function exportStudyChecklistReport(params: { paperDir: string; checklist
     "",
   ];
 
-  const esc = (s: string) => s.replace(/([&%$#_{}])/g, "\\$1");
+  const esc = (s: string) =>
+    String(s).replace(/[\\&%$#_{}~^]/g, (ch) => {
+      if (ch === "\\") return "\\textbackslash{}";
+      if (ch === "~") return "\\textasciitilde{}";
+      if (ch === "^") return "\\textasciicircum{}";
+      return "\\" + ch;
+    });
   const texLines = [
     "% Reporting Checklist Export — preserves verbatim guideline item numbers",
     "\\begin{table}[htbp]",

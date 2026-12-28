@@ -59,8 +59,7 @@ isolated worktrees:
 
 ## 3. Drafting, Review & Synchronized Revision Loop
 
-1. **Plan**: Coordinator confirms outline, section ownership, venue/stage
-   constraints, and notation/acronym table with the user.
+1. **Plan**: Coordinator confirms outline, Whitesides visual backbone ledger (the 4–5 central `\label{fig:...}` / `\label{tab:...}` and their one-sentence takeaways, reusing `.paper-assistant/ideation.json` if present), section ownership, venue/stage constraints, and notation/acronym table with the user.
 2. **Parallel Draft / Revise**: Dispatch Literature Worker and Section Writers
    in separate Orca worktrees with explicit file ownership.
 3. **Integrate & Deliverable Build**: Coordinator merges worker branches and

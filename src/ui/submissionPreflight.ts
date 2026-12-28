@@ -651,6 +651,26 @@ function inspectTemplateCompliance(params: {
 
   const id = params.journal.id;
 
+  if (id === "general") {
+    if (!docClassMatch) {
+      return {
+        strength: "required",
+        status: "needs_review",
+        summary: "主稿尚未声明 \\documentclass 文档类（当前未绑定特定目标刊会）",
+        line: 1,
+        remediation:
+          "请在主稿导言区补充 \\documentclass{article}（或点击「更换刊会」绑定目标期刊/会议并切换对应官方模板）。",
+      };
+    }
+    return {
+      strength: "advisory",
+      status: "pass",
+      summary: `已声明文档类 \\documentclass${classOpts ? `[${classOpts}]` : ""}{${actualClass}}（当前按通用学术稿件核查，绑定目标刊会后将启用当届官方模板校验）`,
+      line: classLine,
+      remediation: "如需核对特定期刊或顶会的当届官方模板与页数上限，请点击上方「更换刊会」。",
+    };
+  }
+
   // Conference edition-specific style package requirements
   const confStyleReqs: Record<string, { sty: string; label: string; reviewOpt?: string }> = {
     cvpr: { sty: "cvpr", label: "CVPR 2027 当届样式宏包 cvpr.sty", reviewOpt: "review" },
@@ -877,6 +897,35 @@ function inspectMediaHighlightsFile(
   };
 }
 
+const GENERAL_UNBOUND_VENUE_PROFILE: JournalProfile = {
+  id: "general",
+  name: "通用学术稿件（未设置目标刊会）",
+  shortName: "通用学术稿件",
+  publisher: "General",
+  category: "journal",
+  reviewModel: "single_blind",
+  venueSearchQuery: "",
+  columns: 1,
+  texClass: "",
+  texClassOptions: "",
+  extraPackages: [],
+  bibStyle: "unsrt",
+  abstractBeforeMaketitle: false,
+  figureSpec: {
+    singleColMm: 88,
+    doubleColMm: 180,
+    preferredFont: "ArialMT",
+    fontRangePt: [7.5, 10],
+  },
+  writingConventions: {
+    figAbbrevInSentence: "Fig. 1 / Figure 1",
+    eqAbbrevInSentence: "Eq. (1)",
+    englishVariant: "US",
+    styleNotes: "通用学术论文规范：绑定具体目标期刊或会议后将自动启用该刊官方页数、摘要词数与模板核查。",
+  },
+  custom: true,
+};
+
 export async function runSubmissionPreflight(params: {
   paperDir: string;
   journalId?: string;
@@ -889,9 +938,9 @@ export async function runSubmissionPreflight(params: {
 }): Promise<SubmissionPreflightReport> {
   if (params.signal?.aborted) throw new AppError(499, "投稿前检查已取消");
   const cfg = loadPaperProjectConfig(params.paperDir);
-  const journalId = params.journalId || cfg.targetJournalId || "ieee-tmi";
-  const journal = getJournalById(journalId);
-  if (!journal) throw new AppError(400, `未找到目标刊会配置: ${journalId}`);
+  const rawJournalId = (params.journalId ?? cfg.targetJournalId ?? "").trim();
+  const journal = rawJournalId ? getJournalById(rawJournalId) : GENERAL_UNBOUND_VENUE_PROFILE;
+  if (!journal) throw new AppError(400, `未找到目标刊会配置: ${rawJournalId}`);
 
   const stage: SubmissionStage = params.stage ?? cfg.submissionStage ?? "initial";
   const articleType: SubmissionArticleType = params.articleType ?? cfg.submissionArticleType ?? "regular";
@@ -1268,6 +1317,31 @@ export async function runSubmissionPreflight(params: {
       location: struct.llmDisclosureLoc ?? { file: entryFile, line: 1 },
       remediation:
         "请在结论后/参考文献前补充 LLM Usage Statement（由作者核实确认实际工具使用范围，不可仅凭本地日志自动宣称未使用 AI）。",
+    });
+  }
+
+  if (journal.id === "general") {
+    pushRule({
+      ruleId: "general.venue.bind_recommendation",
+      title: "目标期刊 / 会议绑定提示",
+      category: "structure",
+      strength: "advisory",
+      status: "advisory_warn",
+      basis: {
+        authority: "advisory",
+        venueId: journal.id,
+        venueName: journal.name,
+        stage,
+        articleType,
+        verifiedOn: "2026-12-27",
+        description: "未绑定特定期刊或会议时不套用任何刊会的硬性模板或页数拦截，仅做基础文档结构与成稿实测",
+      },
+      measurement: {
+        summary: `当前未设置目标刊会 · 正文共 ${struct.sections.length} 个一级小节，展示项 ${struct.displayItemCount} 个（图 ${struct.figureCount} + 表 ${struct.tableCount}）`,
+      },
+      location: { file: entryFile, line: 1 },
+      remediation:
+        "准备投稿特定期刊或会议时，请点击上方「更换刊会」以启用对应的官方模板、页数上限、双盲及材料核查。",
     });
   }
 

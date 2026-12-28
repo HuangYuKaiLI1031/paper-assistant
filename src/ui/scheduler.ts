@@ -11,7 +11,8 @@ export type ScheduledTaskKind =
   | "diff"
   | "session-compact"
   | "illustrator-edit"
-  | "batch-annotate-suggest";
+  | "batch-annotate-suggest"
+  | "ideation-turn";
 
 export type ScheduledTaskStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
 

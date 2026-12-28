@@ -107,14 +107,30 @@ function saveLayout() {
   } catch {}
 }
 
-function showToast(message, kind = "ok", durationMs = 3200) {
+function showToast(message, kind = "ok", durationMs = 3000) {
   const stack = $("toastStack");
+  if (!stack) return;
+  const text = String(message ?? "");
+  // Coalesce identical or rapid mode/theme switch toasts so they never pile up into a wall
+  const isSwitchToast = /^已切换至/.test(text);
+  for (const prev of [...stack.querySelectorAll(".toast")]) {
+    if (prev.dataset.msg === text || (isSwitchToast && prev.dataset.switchToast === "1")) {
+      prev.remove();
+    }
+  }
+  while (stack.children.length >= 3) {
+    stack.firstElementChild?.remove();
+  }
+  const normKind = kind === "err" || kind === "warn" || kind === "info" ? kind : "ok";
   const el = document.createElement("div");
-  el.className = "toast " + kind;
-  const icon = kind === "err" ? "✕" : kind === "warn" ? "!" : "✓";
-  el.innerHTML = '<span style="font-weight:800;">' + icon + "</span><span>" + escapeHtml(message) + "</span>";
+  el.className = "toast " + normKind;
+  el.dataset.msg = text;
+  if (isSwitchToast) el.dataset.switchToast = "1";
+  const icon = normKind === "err" ? "✕" : normKind === "warn" ? "!" : normKind === "info" ? "ℹ" : "✓";
+  el.innerHTML = '<span style="font-weight:800;">' + icon + "</span><span>" + escapeHtml(text) + "</span>";
   stack.appendChild(el);
   setTimeout(() => {
+    if (!el.isConnected) return;
     el.style.opacity = "0";
     el.style.transform = "translateY(6px)";
     el.style.transition = "all 0.2s ease";
@@ -129,11 +145,12 @@ function setStatus(text, cls = "") {
 }
 
 function escapeHtml(s) {
-  return String(s || "")
+  return String(s ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 // Word-level Inline Diff Highlighter (shows red deletions & green insertions clearly!)

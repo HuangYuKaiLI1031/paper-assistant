@@ -20,9 +20,11 @@ description: >-
 - **Reader-Expectation Placement (Gopen & Swan)**: Put familiar link-back context in the **topic position** (sentence opening) and new, high-emphasis findings in the **stress position** (sentence end). Keep grammatical subjects concrete and close to their main verbs.
 - **Context–Content–Conclusion Flow (Mensh & Kording)**: Ensure each paragraph establishes purpose/context, presents concrete mechanism or evidence, and closes with a calibrated takeaway—removing empty throat-clearing (`It is worth noting that`, `As we all know`) and unquantified hype (`novel`, `prove` -> `demonstrate`, `indicate`, `reduce error by X`).
 - **Section-Specific Discipline**:
-  - *Abstract & Introduction*: State the concrete bottleneck and contribution boundaries clearly without overclaiming beyond tested conditions.
-  - *Methods*: Keep procedural verbs, parameter definitions, and reproducibility conditions unambiguous.
-  - *Results & Captions*: Lead with the finding supported by the figure/table pointer; keep past tense for completed experimental runs and present tense for visual pointers (`Fig. 2 shows...`) and invariants.
+  - *Title & Abstract*: Favor concrete mechanism/finding titles without empty prefixes (`A Novel Study on...`); structure abstracts along *Nature*'s 5-move arc (*Context → Specific Gap → Here-we-show Mechanism → Quantified Evidence → Broader Boundary*).
+  - *Introduction & Related Work*: Follow Swales' CARS progression and close Introduction with forward-referenced falsifiable contributions (`\ref{sec:method}`, `Table~\ref{tab:main}`) rather than a dead roadmap paragraph (`The rest of this paper is organized as...`); group Related Work by thematic taxonomy with charitable comparison rather than chronological `[1] did X. [2] did Y.` lists.
+  - *Methods*: Lead each module with physical/algorithmic intuition before symbol definitions; keep procedural verbs, hyperparameters, and reproducibility conditions unambiguous.
+  - *Results & Captions*: Lead paragraphs with the analytical finding supported by the figure/table pointer; keep past tense for completed experimental runs and present tense for visual pointers (`Fig. 2 shows...`) and invariants.
+- **Anti-AIGC Prose Hygiene**: Replace LLM filler clichés (`delve into`, `pivotal`, `testament to`, `underscores`, `intricate tapestry`) with plain, precise scientific verbs.
 - **Acronyms, Chinese Conventions & Diff Hygiene**:
   - Preserve first-use acronym definitions (`Full Term (ACR)`) and verify captions remain self-contained.
   - For Chinese manuscripts, preserve fullwidth Chinese punctuation, English/numeric spacing conventions, and GB/T 7714 bibliography markers (`[J]`, `[C]`, `[D]`).

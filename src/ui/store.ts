@@ -31,7 +31,7 @@ export interface WorkspaceUiSnapshot {
   cmpMd?: string;
   activeSessionId?: string;
   selectedAgent?: string;
-  aiSubTab?: "chat" | "review" | "illustrator" | "submission";
+  aiSubTab?: "ideation" | "chat" | "review" | "illustrator" | "submission";
   activeReviewTaskId?: string;
   stagedAnnotations?: Array<Record<string, unknown>>;
   figureAnnotations?: Record<string, Array<Record<string, unknown>>>;
@@ -218,7 +218,7 @@ const snapshotFields = z
     cmpMd: z.string(),
     activeSessionId: z.string(),
     selectedAgent: z.string(),
-    aiSubTab: z.enum(["chat", "review", "illustrator", "submission"]),
+    aiSubTab: z.enum(["ideation", "chat", "review", "illustrator", "submission"]),
     activeReviewTaskId: z.string(),
     stagedAnnotations: z.array(z.record(z.string(), z.unknown())),
     figureAnnotations: z.record(z.string(), z.array(z.record(z.string(), z.unknown()))),

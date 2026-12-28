@@ -580,15 +580,22 @@ async function applyWorkspaceSnapshot(snap, activeTasks) {
 
 function switchAiSubTab(mode, persist = true) {
   fullReviewState.mode = mode;
+  if ($("aiTabIdeation")) $("aiTabIdeation").classList.toggle("active", mode === "ideation");
   $("aiTabChat").classList.toggle("active", mode === "chat");
   $("aiTabReview").classList.toggle("active", mode === "review");
   $("aiTabIllustrator").classList.toggle("active", mode === "illustrator");
   if ($("aiTabSubmission")) $("aiTabSubmission").classList.toggle("active", mode === "submission");
+  if ($("aiIdeationPanel")) {
+    $("aiIdeationPanel").style.display = mode === "ideation" ? "flex" : "none";
+  }
   $("aiChatPanel").style.display = mode === "chat" ? "flex" : "none";
   $("aiFullReviewPanel").style.display = mode === "review" ? "flex" : "none";
   $("aiIllustratorPanel").style.display = mode === "illustrator" ? "flex" : "none";
   if ($("aiSubmissionPanel")) {
     $("aiSubmissionPanel").style.display = mode === "submission" ? "flex" : "none";
+  }
+  if (mode === "ideation" && typeof loadIdeationStateFromServer === "function") {
+    void loadIdeationStateFromServer(false);
   }
   if (mode === "illustrator") refreshIllustratorStatus(false, false);
   if (mode === "submission") onOpenSubmissionTab();
@@ -604,6 +611,7 @@ function switchAiSubTab(mode, persist = true) {
   }
   if (persist) scheduleSnapshotSave();
 }
+if ($("aiTabIdeation")) $("aiTabIdeation").onclick = () => switchAiSubTab("ideation");
 $("aiTabChat").onclick = () => switchAiSubTab("chat");
 $("aiTabReview").onclick = () => switchAiSubTab("review");
 $("aiTabIllustrator").onclick = () => switchAiSubTab("illustrator");
@@ -2078,9 +2086,12 @@ async function previewAndApplyAgreedReviewItems(requirePreviewDialog = false) {
     if (!wData || review !== fullReviewState) return;
 
     for (const item of fullReviewState.items) {
+      const nextVer = wData.versions?.[item.targetTexFile];
+      if (!nextVer) continue;
       const base = writePayload.find((other) => other.targetTexFile === item.targetTexFile);
-      if (base?.version && item.version === base.version && wData.versions?.[item.targetTexFile])
-        item.version = wData.versions[item.targetTexFile];
+      if (!base || (base.version && item.version === base.version)) {
+        item.version = nextVer;
+      }
     }
     const appliedSet = new Set(wData.appliedIds || []);
     const newlyAppliedCount = appliedSet.size;

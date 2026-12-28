@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
 import { doiId, normalizeTitle } from "../lib/citations.js";
 import { AppError, fileVersion, resolveUnder, versionOf, withFileLocks, writeJson } from "../lib/files.js";
 import { httpGetText } from "../tools/httpClient.js";
@@ -533,7 +534,7 @@ function extractCitedSentencesFromManuscript(
   try {
     const entry = entryFor(paperDir, entryTex, cfg.mainTexFile, texFiles);
     ordered = dependencyGraph(paperDir, entry, (abs) => {
-      const rel = abs.slice(paperDir.length + 1).replace(/\\/g, "/");
+      const rel = path.relative(paperDir, abs).replace(/\\/g, "/");
       return readFile(rel);
     }).files;
   } catch {

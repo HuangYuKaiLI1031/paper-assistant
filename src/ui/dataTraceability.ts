@@ -422,15 +422,7 @@ export function prepareTableInsertionInManuscript(params: {
   const beforeSlice = workingTargetTex.slice(0, insertPos);
   const afterSlice = workingTargetTex.slice(insertPos);
   const needLeadNewline = beforeSlice.length > 0 && !beforeSlice.endsWith("\n");
-  const needTrailNewline =
-    afterSlice.length > 0 && !afterSlice.startsWith("\r") && !afterSlice.startsWith("\n");
-  const updatedTargetTex =
-    beforeSlice +
-    (needLeadNewline ? eol : "") +
-    normalizedBlock +
-    eol +
-    (needTrailNewline ? "" : "") +
-    afterSlice;
+  const updatedTargetTex = beforeSlice + (needLeadNewline ? eol : "") + normalizedBlock + eol + afterSlice;
 
   let binding: TrackedTableBinding | undefined;
   if (params.registerBinding?.source) {

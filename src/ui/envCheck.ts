@@ -195,18 +195,19 @@ export async function inspectEnvironmentCapabilities(options?: {
     remediation: gitFixes.length ? gitFixes.join(" ") : undefined,
   };
 
-  const bridgeSupported = platform === "win32" || platform === "darwin";
+  const bridgeSupported = platform === "win32";
   const plottingItem: CapabilityReportItem = {
     id: "plotting",
     title: "科研矢量绘图联动 (Adobe Illustrator)",
     status: bridgeSupported ? "ready" : "optional_missing",
     summary: bridgeSupported
-      ? "当前系统支持 Illustrator 脚本桥接（按需在「插图」页点击连接检测本机 Illustrator 实例）"
-      : "当前系统不支持 Illustrator COM/AppleScript 桥接，使用本地插图预览与圈选批注模式",
-    detectedTools: bridgeSupported ? [platform === "win32" ? "Windows COM Bridge" : "macOS AppleScript"] : [],
-    missingTools: bridgeSupported ? [] : ["Illustrator Bridge"],
-    affectedFeatures: bridgeSupported ? [] : ["Illustrator 原生画板实时控制"],
-    unaffectedNote: "不安装 Adobe Illustrator 也可正常预览论文插图、全屏放大圈选批注、插入三线表并编译 PDF。",
+      ? "当前系统支持 Illustrator COM 脚本桥接（按需在「插图」页点击连接检测本机 Illustrator 实例）"
+      : "当前系统暂不支持 Illustrator COM 桥接（仅 Windows 支持），可使用内置无 Illustrator 可复现制图与本地插图圈选批注",
+    detectedTools: bridgeSupported ? ["Windows COM Bridge"] : [],
+    missingTools: bridgeSupported ? [] : ["Illustrator COM Bridge (Windows)"],
+    affectedFeatures: bridgeSupported ? [] : ["Illustrator 原生画板实时直控"],
+    unaffectedNote:
+      "不安装 Adobe Illustrator 也可使用内置「可复现制图」直出矢量 PDF/SVG、预览插图、全屏放大圈选批注、插入三线表并编译 PDF。",
   };
 
   return {

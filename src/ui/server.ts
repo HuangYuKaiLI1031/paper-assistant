@@ -8,6 +8,7 @@ import { settingsRoute } from "./routes/settings.js";
 import { libraryRoute } from "./routes/library.js";
 import { submissionRoute } from "./routes/submission.js";
 import { p2Route } from "./routes/p2.js";
+import { ideationRoute } from "./routes/ideation.js";
 import { AppError } from "../lib/files.js";
 import { filesRoute } from "./routes/files.js";
 import {
@@ -108,6 +109,12 @@ const server = http.createServer(async (req, res) => {
         idle,
         pid: process.pid,
       });
+    }
+    if (req.method === "GET" && url.pathname === "/favicon.ico") {
+      const svg =
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#078172"/><path d="M8 10v15l12-4V6z" fill="#fff" opacity=".58"/><path d="M12 7h12v17H12z" fill="#fff"/><path d="M15 11h6m-6 4h6m-6 4h3" stroke="#078172" stroke-width="1.6" stroke-linecap="round"/></svg>';
+      res.writeHead(200, { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=86400" });
+      return res.end(svg);
     }
     const asset = assets.get(url.pathname);
     if (req.method === "GET" && asset) {
@@ -256,7 +263,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && url.pathname === "/api/scheduler/overview") {
       sendJson(res, 200, {
         ok: true,
-        tasks: taskScheduler.listTasks({ workspaceId: active.id, includeResult: false }),
+        tasks: taskScheduler.listTasks({ includeResult: false }),
         metrics: loadTokenMetrics(),
         routingPolicy: loadRoutingPolicy(),
         rolePool: getRolePoolOverview(active.id),
@@ -480,6 +487,12 @@ const server = http.createServer(async (req, res) => {
       return await libraryRoute(ctx);
     if (url.pathname.startsWith("/api/submission/")) return await submissionRoute(ctx);
     if (url.pathname.startsWith("/api/p2/")) return await p2Route(ctx);
+    if (
+      url.pathname === "/api/guides" ||
+      url.pathname.startsWith("/api/ideation/") ||
+      url.pathname.startsWith("/api/draft/")
+    )
+      return await ideationRoute(ctx);
     // --- Open folder in OS file explorer ---
     if (req.method === "POST" && url.pathname === "/api/open-folder") {
       const body = await readRequestBody(req);

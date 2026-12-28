@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
+  mkdirSync,
   readFileSync,
   statSync,
   lstatSync,
@@ -17,6 +18,7 @@ import { taskScheduler } from "../ui/scheduler.js";
 
 export interface CompileLatexInput {
   texFile: string;
+  cwd?: string;
   engine?: "pdflatex" | "xelatex" | "lualatex";
   useLatexmk?: boolean;
   isolated?: boolean;
@@ -236,14 +238,16 @@ async function runCompile(input: CompileLatexInput): Promise<CompileLatexResult>
     };
   }
 
-  const cwd = path.dirname(resolvedTex);
+  const cwd = input.cwd ? path.resolve(input.cwd) : path.dirname(resolvedTex);
   const baseName = path.basename(resolvedTex);
+  const texArg = input.cwd ? path.relative(cwd, resolvedTex).replace(/\\/g, "/") : baseName;
   const stem = path.basename(resolvedTex, path.extname(resolvedTex));
   const engine = input.engine ?? "xelatex";
   if (
     !["xelatex", "pdflatex", "lualatex"].includes(engine) ||
     !/\.tex$/i.test(baseName) ||
-    baseName.startsWith("-")
+    baseName.startsWith("-") ||
+    texArg.startsWith("-")
   )
     throw new Error("无效的 TeX 引擎或文件名");
   const sourceVersion = fileVersion(resolvedTex);
@@ -266,18 +270,21 @@ async function runCompile(input: CompileLatexInput): Promise<CompileLatexResult>
     if (input.outputDir) {
       args.push(`-outdir=${input.outputDir}`);
     }
-    args.push(baseName);
+    args.push(texArg);
   } else {
     cmd = engine;
     args = ["-recorder", "-interaction=nonstopmode", "-file-line-error", "-halt-on-error"];
     if (input.outputDir) {
       args.push(`-output-directory=${input.outputDir}`);
     }
-    args.push(baseName);
+    args.push(texArg);
   }
 
   const commandStr = `${cmd} ${args.join(" ")}`;
   const targetDir = input.outputDir ? path.resolve(cwd, input.outputDir) : cwd;
+  if (input.outputDir) {
+    mkdirSync(targetDir, { recursive: true });
+  }
   const expectedPdf = path.join(targetDir, `${stem}.pdf`);
 
   const previous = existsSync(expectedPdf) ? statSync(expectedPdf).mtimeMs : undefined;

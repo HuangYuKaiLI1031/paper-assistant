@@ -503,7 +503,7 @@ function analysisLogPath(paperDir: string): string {
  * Surfaces sheets, headers, long IDs, Excel dates, missing values, merged cells,
  * formula vs cached values, hidden rows, column type overrides, and batched pagination preview.
  */
-export function inspectXlsxWorkbook(params: {
+function parseXlsxWorkbookFull(params: {
   paperDir: string;
   fileRelPath: string;
   sheetName?: string;
@@ -511,7 +511,7 @@ export function inspectXlsxWorkbook(params: {
   columnTypeOverrides?: Record<string, WorkbookColumnType>;
   previewOffset?: number;
   previewLimit?: number;
-}): WorkbookInspectionReport {
+}): { report: WorkbookInspectionReport; allRows: WorkbookPreviewRow[] } {
   const rel = params.fileRelPath.trim().replace(/\\/g, "/");
   if (!/\.xlsx?m?$/i.test(rel)) throw new AppError(400, "请选择 .xlsx 或 .xlsm 工作簿文件");
   const abs = resolveUnder(params.paperDir, rel);
@@ -671,31 +671,46 @@ export function inspectXlsxWorkbook(params: {
   const sliced = allParsedRows.slice(offset, offset + limit);
 
   return {
-    fileRelPath: rel,
-    sourceSha256,
-    sourceByteSize: buf.length,
-    readOnlyVerified: true,
-    hasMacros,
-    macrosExecuted: false,
-    macroNotice,
-    dateSystem1904,
-    sheets,
-    selectedSheet: chosenSheet.name,
-    headerRow,
-    headers,
-    inferredColumnTypes,
-    appliedColumnTypes,
-    totalDataRows: allParsedRows.length,
-    hiddenRows,
-    mergedCells,
-    formulaCells,
-    longIdFindings,
-    missingCells,
-    previewOffset: offset,
-    previewLimit: limit,
-    hasMore: offset + limit < allParsedRows.length,
-    rows: sliced,
+    allRows: allParsedRows,
+    report: {
+      fileRelPath: rel,
+      sourceSha256,
+      sourceByteSize: buf.length,
+      readOnlyVerified: true,
+      hasMacros,
+      macrosExecuted: false,
+      macroNotice,
+      dateSystem1904,
+      sheets,
+      selectedSheet: chosenSheet.name,
+      headerRow,
+      headers,
+      inferredColumnTypes,
+      appliedColumnTypes,
+      totalDataRows: allParsedRows.length,
+      hiddenRows,
+      mergedCells,
+      formulaCells,
+      longIdFindings,
+      missingCells,
+      previewOffset: offset,
+      previewLimit: limit,
+      hasMore: offset + limit < allParsedRows.length,
+      rows: sliced,
+    },
   };
+}
+
+export function inspectXlsxWorkbook(params: {
+  paperDir: string;
+  fileRelPath: string;
+  sheetName?: string;
+  headerRow?: number;
+  columnTypeOverrides?: Record<string, WorkbookColumnType>;
+  previewOffset?: number;
+  previewLimit?: number;
+}): WorkbookInspectionReport {
+  return parseXlsxWorkbookFull(params).report;
 }
 
 /**
@@ -715,7 +730,7 @@ export function runWorkbookAnalysisPipeline(params: {
   inspection: WorkbookInspectionReport;
   analysis: WorkbookAnalysisRecord;
 } {
-  const fullInspection = inspectXlsxWorkbook({
+  const { report: fullInspection, allRows } = parseXlsxWorkbookFull({
     paperDir: params.paperDir,
     fileRelPath: params.fileRelPath,
     sheetName: params.sheetName,
@@ -725,7 +740,7 @@ export function runWorkbookAnalysisPipeline(params: {
     previewLimit: 500,
   });
 
-  let working = fullInspection.rows.map((r) => ({ ...r, cells: { ...r.cells } }));
+  let working = allRows.map((r) => ({ ...r, cells: { ...r.cells } }));
   const auditTrail: WorkbookStepAuditEntry[] = [];
   const outlierFlags: WorkbookAnalysisRecord["outlierFlags"] = [];
 

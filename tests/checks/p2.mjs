@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import path from "node:path";
 import { deflateRawSync } from "node:zlib";
 import { dir, log, save, write } from "./common.mjs";
@@ -43,6 +45,28 @@ const {
 const { compareSubmissionVenues } = await import("./dist/ui/venueComparison.js");
 const { compareAcceptedVsProof, createReadOnlyResearchArchive, verifyResearchArchiveIntegrity } =
   await import("./dist/ui/proofAndArchive.js");
+const { runSubmissionPreflight } = await import("./dist/ui/submissionPreflight.js");
+const { generateReproduciblePlot } = await import("./dist/ui/reproduciblePlots.js");
+const { listAcademicGuides, matchSectionGuideCard } = await import("./dist/ui/academicGuides.js");
+const {
+  IDEATION_STAGE_METAS,
+  loadPaperIdeationState,
+  savePaperIdeationState,
+  parseIdeationAgentReply,
+  runOfflineIdeationCoachTurn,
+  exportIdeationOutlineFile,
+  scaffoldLatexFromIdeation,
+} = await import("./dist/ui/paperIdeation.js");
+const {
+  detectChineseInputKind,
+  verifyCrossLingualAcademicFacts,
+  buildChineseAcademicTransformPrompt,
+  buildOfflineChineseTransformFallback,
+  discoverDraftTargets,
+  insertBridgedDraft,
+  hasUncommentedChineseInLatex,
+} = await import("./dist/ui/chineseDraftBridge.js");
+const { undoBatchChanges } = await import("./dist/ui/routes/edits.js");
 
 async function check(id, title, fn) {
   try {
@@ -956,6 +980,685 @@ await check(
     });
     assert.equal(verifyBad.valid, false);
     assert.equal(verifyBad.mismatches.length, 1);
+  },
+);
+
+// =========================================================================
+// V0.4 Bugfix Regressions (>500-row XLSX, Proof Minus Regex, Chinese Overrides, Unbound Preflight, Plot CLI/CJK, Checklist Escape)
+// =========================================================================
+await check(
+  "BUGFIX-REGRESSIONS-V04",
+  "超过 500 行 XLSX 分析完整保留全量行、校样检出等号/括号后负号丢失、中文配置覆盖项生效、未绑定期刊预检不误报 IEEEtran、制图脚本 Windows 直接运行与非 ASCII 提示、检查表导出安全转义",
+  async () => {
+    // 1. >500-row XLSX full cohort retention in runWorkbookAnalysisPipeline
+    const xlsxRoot = dir("xlsx-620-rows");
+    const rowXml = [
+      '<row r="1"><c r="A1" t="inlineStr"><is><t>SubjectID</t></is></c><c r="B1" t="inlineStr"><is><t>Score</t></is></c></row>',
+    ];
+    for (let i = 1; i <= 620; i++) {
+      const r = i + 1;
+      rowXml.push(
+        `<row r="${r}"><c r="A${r}" t="inlineStr"><is><t>SUBJ-${String(i).padStart(4, "0")}</t></is></c><c r="B${r}"><v>${(0.5 + (i % 40) * 0.01).toFixed(2)}</v></c></row>`,
+      );
+    }
+    const bigXlsx = buildZipBuffer({
+      "xl/workbook.xml": `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="FullCohort" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      "xl/_rels/workbook.xml.rels": `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+      "xl/worksheets/sheet1.xml": `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rowXml.join("")}</sheetData></worksheet>`,
+    });
+    fs.writeFileSync(path.join(xlsxRoot, "big.xlsx"), bigXlsx);
+    const bigPreview = inspectXlsxWorkbook({ paperDir: xlsxRoot, fileRelPath: "big.xlsx", previewLimit: 50 });
+    assert.equal(bigPreview.totalDataRows, 620);
+    assert.equal(bigPreview.rows.length, 50);
+    const bigAnalysis = runWorkbookAnalysisPipeline({
+      paperDir: xlsxRoot,
+      fileRelPath: "big.xlsx",
+      steps: [{ kind: "convert_unit", column: "Score", fromUnit: "ratio", toUnit: "%", factor: 100 }],
+      saveRecipe: false,
+    });
+    assert.equal(bigAnalysis.analysis.auditTrail[0].beforeRowCount, 620);
+    assert.equal(bigAnalysis.analysis.outputRowCount, 620);
+
+    // 2. Proof check catches dropped minus after '=', '[', ':' AND after plain-text/PDF '95%'
+    const proofDir = dir("proof-minus-regex");
+    write(proofDir, "acc.txt", "Delta=-0.42 mm; 95% CI [-1.25, -0.08]; slope:-3.5 dB.");
+    write(proofDir, "prf.txt", "Delta=0.42 mm; 95% CI [1.25, 0.08]; slope:3.5 dB.");
+    const prfRep = await compareAcceptedVsProof({
+      paperDir: proofDir,
+      accepted: { fileRelPath: "acc.txt" },
+      proof: { fileRelPath: "prf.txt" },
+    });
+    assert(prfRep.summary.droppedMinusSignCount >= 4);
+
+    // 3. Chinese manuscript overrides & institutionOverlay honored during audit
+    const zhDir = dir("zh-overrides");
+    write(
+      zhDir,
+      "main.tex",
+      [
+        "\\documentclass{ctexart}",
+        "\\begin{document}",
+        "\\begin{abstract}",
+        "这是一段故意超过三十个汉字上限的中文摘要测试文本，用于验证用户在中文稿件配置中自定义覆盖的摘要字数阈值与目录要求在审计时真正生效。",
+        "\\end{abstract}",
+        "\\textbf{关键词}：深度学习；医学影像；不确定性校准",
+        "\\section{引言}",
+        "正文内容。",
+        "\\end{document}",
+      ].join("\n"),
+    );
+    saveChineseProjectProfile({
+      paperDir: zhDir,
+      presetId: "cn-journal-gbt7714-2015",
+      institutionOverlay: {
+        institutionName: "清华大学研究生院",
+        abstractZhMaxChars: 45,
+        requireToc: true,
+      },
+      setOverride: {
+        ruleKey: "abstractZhMaxChars",
+        chosenSource: "custom",
+        effectiveValue: "30",
+        reason: "测试自定义覆盖上限",
+      },
+    });
+    const zhRep = inspectChineseManuscript({ paperDir: zhDir, entryTex: "main.tex" });
+    assert(zhRep.bilingualAbstract.issues.some((i) => i.includes("30 字")));
+    assert(zhRep.captionsAndToc.issues.some((i) => i.includes("\\tableofcontents")));
+
+    // 4. Unbound paper preflight uses Neutral "general" profile instead of failing on IEEEtran
+    const unboundDir = dir("unbound-preflight");
+    write(
+      unboundDir,
+      "main.tex",
+      [
+        "\\documentclass[11pt]{article}",
+        "\\begin{document}",
+        "\\begin{abstract}A clean general manuscript abstract with clear scope.\\end{abstract}",
+        "\\section{Introduction}Body text.",
+        "\\end{document}",
+      ].join("\n"),
+    );
+    const pf = await runSubmissionPreflight({ paperDir: unboundDir, entryTex: "main.tex" });
+    assert.equal(pf.venueId, "general");
+    assert.equal(pf.hardRequirements.filter((r) => r.status === "fail").length, 0);
+
+    // 5. Reproducible plot CJK warning & executable .plot.mjs CLI script on Windows
+    const plotDir = dir("plot-cli-cjk");
+    write(plotDir, "data.csv", "Epoch,PSNR\n10,28.4\n20,31.2\n");
+    const plotOut = generateReproduciblePlot({
+      paperDir: plotDir,
+      plotType: "line",
+      figureBaseName: "cjk_warn_test",
+      title: "实验对比 Baseline",
+      xLabel: "Epoch",
+      yLabel: "PSNR (dB)",
+      fileRelPath: "data.csv",
+      xCol: "Epoch",
+      yCol: "PSNR",
+    });
+    assert(plotOut.warnings.some((w) => w.includes("非 ASCII")));
+    const scriptAbs = path.join(plotDir, plotOut.scriptRelPath);
+    fs.unlinkSync(path.join(plotDir, plotOut.svgRelPath));
+    execFileSync(process.execPath, [scriptAbs], { cwd: process.cwd(), stdio: "pipe", windowsHide: true });
+    assert(fs.existsSync(path.join(plotDir, plotOut.svgRelPath)));
+
+    // 6. Study checklist LaTeX escaping of \, ~, ^
+    const clDir = dir("checklist-escape");
+    saveStudyChecklistItem({
+      paperDir: clDir,
+      checklistId: "neurips-ml",
+      itemNumber: "NeurIPS-1",
+      status: "has_evidence",
+      locationSection: "Section 3 (\\ref{sec:method})",
+      rationale: "95% CI ~0.02 at lr=10^-4",
+    });
+    const clExp = exportStudyChecklistReport({ paperDir: clDir, checklistId: "neurips-ml" });
+    assert(clExp.latexTable.includes("\\textbackslash{}"));
+    assert(clExp.latexTable.includes("\\textasciitilde{}"));
+    assert(clExp.latexTable.includes("\\textasciicircum{}"));
+  },
+);
+
+// =========================================================================
+// V0.4 Multi-Turn Paper Ideation & Lightweight Academic Micro-Guides
+// =========================================================================
+await check(
+  "IDEATION-GUIDES-V04",
+  "轻量学术写作与绘图锦囊按章节匹配，多轮论文构思首次读取零落盘、支持 5 步苏格拉底状态推进、大纲导出与带冲突保护的模块化 LaTeX 骨架生成",
+  async () => {
+    const allGuides = listAcademicGuides();
+    assert.equal(allGuides.length, 11);
+    assert.equal(listAcademicGuides("section").length, 7);
+    assert.equal(listAcademicGuides("figure").length, 4);
+    assert.equal(matchSectionGuideCard("sections/related_work.tex").id, "sec-related-work");
+    assert.equal(matchSectionGuideCard("Abstract").id, "sec-abstract");
+    assert.equal(matchSectionGuideCard("Experiments and Ablation").id, "sec-results");
+    assert.equal(IDEATION_STAGE_METAS.length, 5);
+
+    const idDir = dir("paper-ideation-e2e");
+    // Read-only load MUST NOT create .paper-assistant directory on disk
+    const initial = loadPaperIdeationState(idDir);
+    assert.equal(initial.stage, 1);
+    assert.equal(fs.existsSync(path.join(idDir, ".paper-assistant")), false);
+
+    // Turn 1 via offline structured coach
+    const turn1 = runOfflineIdeationCoachTurn({
+      state: initial,
+      userMessage:
+        "低剂量 CT 重建中现有扩散模型在罕见病灶区域容易产生幻觉伪影，我们有 1,200 例临床配对数据与 4 张 4090。",
+      targetStage: 1,
+    });
+    const afterT1 = savePaperIdeationState({
+      paperDir: idDir,
+      stage: turn1.nextStage,
+      language: "en",
+      blueprintPatch: turn1.blueprintPatch,
+      appendMessages: [
+        {
+          id: "u-1",
+          role: "user",
+          text: "低剂量 CT 重建中现有扩散模型在罕见病灶区域容易产生幻觉伪影",
+          stage: 1,
+          createdAt: Date.now(),
+        },
+        {
+          id: "a-1",
+          role: "assistant",
+          text: turn1.replyMarkdown,
+          stage: turn1.nextStage,
+          source: "offline_coach",
+          suggestedReplies: turn1.suggestedReplies,
+          createdAt: Date.now(),
+        },
+      ],
+    });
+    assert.equal(afterT1.stage, 2);
+    assert(afterT1.blueprint.candidateDirections.length >= 2);
+
+    // Turn 2..5 structured mentor JSON extraction & persistence
+    const rawMentorReply = [
+      "```json",
+      JSON.stringify({
+        replyMarkdown:
+          "我们已经锁定了非常锋利的 **Bit-Flip**：前人默认先验分布各向同性，而我们通过物理投影残差门控翻转这一假设。\n\n1. 你的物理残差门控是否在零额外训练参数下也可单独剥离验证？",
+        nextStage: 5,
+        suggestedReplies: ["确认该大纲并准备导出模块化 LaTeX 骨架"],
+        blueprintPatch: {
+          selectedDirection: "Physics-Residual Gated Diffusion for Hallucination-Free Low-Dose CT",
+          priorAssumption: "Prior diffusion reconstructors assume spatially uniform score confidence.",
+          bitFlip: "Gate reverse-diffusion steps by forward Radon projection residual consistency.",
+          onePing:
+            "Radon-residual gating suppresses hallucinated lesions without sacrificing low-dose denoising.",
+          titleCandidates: [
+            "Physics-Residual Gated Diffusion Suppresses Hallucinations in Low-Dose CT",
+            "Calibrating Score Diffusion via Radon Consistency for Low-Dose CT Reconstruction",
+          ],
+          selectedTitle: "Physics-Residual Gated Diffusion Suppresses Hallucinations in Low-Dose CT",
+          contributions: [
+            {
+              claim: "Formulate a parameter-light Radon residual gate that bounds score hallucination.",
+              verification: "Theoretical bound and matched-backbone ablation on rare-lesion phantom.",
+              sectionRef: "sec:method",
+            },
+            {
+              claim: "Validate hallucination suppression across multi-center low-dose CT cohorts.",
+              verification: "Lesion false-positive rate and ROI RMSE across two external scanners.",
+              sectionRef: "sec:experiments",
+            },
+          ],
+          decisiveAblation:
+            "Compare uniform diffusion vs Radon-gated diffusion under identical UNet parameters and NFE=50.",
+          backboneFigures: [
+            {
+              kind: "figure",
+              label: "fig:teaser",
+              visualType: "Failure-mode vs Ours ROI zoom teaser",
+              takeaway: "Radon gating eliminates false-positive lesion artifacts at quarter dose.",
+              status: "planned",
+            },
+            {
+              kind: "table",
+              label: "tab:main",
+              visualType: "Booktabs multi-cohort comparison table",
+              takeaway: "Consistent false-positive reduction under matched NFE budget.",
+              status: "planned",
+            },
+          ],
+          outlineSections: [
+            {
+              title: "Introduction",
+              file: "sections/introduction.tex",
+              label: "sec:intro",
+              moves: [
+                { role: "context", gist: "Low-dose CT clinical adoption bottleneck" },
+                { role: "gap", gist: "Why isotropic score priors hallucinate under photon starvation" },
+                {
+                  role: "claim",
+                  gist: "Radon-gated diffusion and forward-referenced contributions",
+                  anchorRef: "fig:teaser",
+                },
+              ],
+            },
+            {
+              title: "Methodology",
+              file: "sections/method.tex",
+              label: "sec:method",
+              moves: [
+                { role: "context", gist: "Physical intuition before mathematical notation" },
+                { role: "claim", gist: "Projection residual gate formulation" },
+              ],
+            },
+            {
+              title: "Experiments",
+              file: "sections/experiments.tex",
+              label: "sec:experiments",
+              moves: [
+                {
+                  role: "evidence",
+                  gist: "Main table and matched-budget ablation findings",
+                  anchorRef: "tab:main",
+                },
+                { role: "limitation", gist: "Scope boundary under extreme metal artifacts" },
+              ],
+            },
+          ],
+        },
+      }),
+      "```",
+    ].join("\n");
+
+    const parsedMentor = parseIdeationAgentReply(rawMentorReply, 2);
+    assert(parsedMentor.replyMarkdown.includes("Bit-Flip"));
+    savePaperIdeationState({
+      paperDir: idDir,
+      stage: parsedMentor.nextStage,
+      language: "en",
+      blueprintPatch: parsedMentor.blueprintPatch,
+      appendMessages: [
+        {
+          id: "u-2",
+          role: "user",
+          text: "选择方向 A，用 Radon 投影残差门控翻转各向同性噪声假设。",
+          stage: 2,
+          createdAt: Date.now(),
+        },
+        {
+          id: "a-2",
+          role: "assistant",
+          text: parsedMentor.replyMarkdown,
+          stage: parsedMentor.nextStage,
+          source: "agent",
+          modelLabel: "Codex",
+          suggestedReplies: parsedMentor.suggestedReplies,
+          createdAt: Date.now(),
+        },
+      ],
+    });
+    const reloaded = loadPaperIdeationState(idDir);
+    assert.equal(reloaded.stage, 5);
+    assert.equal(reloaded.blueprint.contributions.length, 2);
+    assert.equal(reloaded.blueprint.backboneFigures.length, 2);
+
+    // Export Markdown outline
+    const mdOut = exportIdeationOutlineFile({ paperDir: idDir, writeRootCopy: true });
+    assert(fs.existsSync(path.join(idDir, "IDEATION_OUTLINE.md")));
+    assert(mdOut.markdown.includes("Radon-residual gating"));
+    assert(mdOut.markdown.includes("fig:teaser"));
+
+    // Preview scaffold writes nothing
+    const previewScaf = scaffoldLatexFromIdeation({ paperDir: idDir, previewOnly: true });
+    assert.equal(previewScaf.previewOnly, true);
+    assert(previewScaf.files.some((f) => f.relPath === "main.tex"));
+    assert.equal(fs.existsSync(path.join(idDir, "main.tex")), false);
+
+    // Actual scaffold writes modular files with honest placeholders
+    const writtenScaf = scaffoldLatexFromIdeation({ paperDir: idDir, previewOnly: false });
+    assert.equal(writtenScaf.previewOnly, false);
+    assert(fs.existsSync(path.join(idDir, "main.tex")));
+    assert(fs.existsSync(path.join(idDir, "sections/method.tex")));
+    const mainTex = fs.readFileSync(path.join(idDir, "main.tex"), "utf8");
+    assert(mainTex.includes("Physics-Residual Gated Diffusion"));
+    assert(mainTex.includes("\\input{sections/method}"));
+
+    // Conflict protection when overwriteExisting=false, backup when overwriteExisting=true
+    assert.throws(
+      () => scaffoldLatexFromIdeation({ paperDir: idDir, previewOnly: false, overwriteExisting: false }),
+      (e) => e?.status === 409,
+    );
+    const overwrittenScaf = scaffoldLatexFromIdeation({
+      paperDir: idDir,
+      previewOnly: false,
+      overwriteExisting: true,
+    });
+    assert(typeof overwrittenScaf.backupId === "string" && overwrittenScaf.backupId.length > 0);
+  },
+);
+
+// =========================================================================
+// V0.4 Windows Launcher Upgrade Restart & Concurrent Double-Click Race Guard
+// =========================================================================
+await check(
+  "LAUNCHER-RACE-UPGRADE-V04",
+  "启动器支持自动平滑关闭旧版空闲服务并升级重启，且连续并发双击启动遇到端口竞争时均正常复用返回工作台地址",
+  async () => {
+    const getFreePort = () =>
+      new Promise((resolve, reject) => {
+        const srv = net.createServer();
+        srv.listen(0, "127.0.0.1", () => {
+          const addr = srv.address();
+          const p = typeof addr === "object" && addr ? addr.port : 0;
+          srv.close((err) => (err ? reject(err) : resolve(p)));
+        });
+      });
+    const testPort = await getFreePort();
+    const staleChild = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const http = require("node:http");
+         http.createServer((req, res) => {
+           if (req.url === "/health") {
+             res.writeHead(200, { "Content-Type": "application/json" });
+             res.end(JSON.stringify({ service: "paper-assistant", version: 2, buildId: "old-v03-build", idle: true, pid: process.pid }));
+           } else { res.writeHead(404); res.end(); }
+         }).listen(${testPort}, "127.0.0.1", () => console.log("READY"));`,
+      ],
+      { stdio: ["ignore", "pipe", "ignore"], windowsHide: true },
+    );
+    await new Promise((resolve) => {
+      staleChild.stdout.on("data", (d) => {
+        if (String(d).includes("READY")) resolve(null);
+      });
+    });
+
+    const runLauncherOnce = () =>
+      new Promise((resolve, reject) => {
+        execFile(
+          process.execPath,
+          ["scripts/launch-ui.mjs", "--no-open", "--port", String(testPort)],
+          { windowsHide: true, timeout: 35000 },
+          (err, stdout, stderr) =>
+            err ? reject(new Error(`${err.message}\n${stderr}`)) : resolve(stdout.trim()),
+        );
+      });
+
+    let spawnedPid = 0;
+    try {
+      // 1. Auto-upgrade from old buildId server on Windows without 400ms loopback timeout failure
+      const upgradedUrl = await runLauncherOnce();
+      assert.equal(upgradedUrl, `http://127.0.0.1:${testPort}`);
+      const health1 = await (await fetch(`http://127.0.0.1:${testPort}/health`)).json();
+      assert.notEqual(health1.buildId, "old-v03-build");
+      spawnedPid = health1.pid;
+      try {
+        process.kill(spawnedPid);
+      } catch {}
+      spawnedPid = 0;
+      await new Promise((r) => setTimeout(r, 250));
+
+      // 2. Simultaneous double-click race: both concurrent launches must succeed and return the same URL
+      const [raceUrlA, raceUrlB] = await Promise.all([runLauncherOnce(), runLauncherOnce()]);
+      assert.equal(raceUrlA, `http://127.0.0.1:${testPort}`);
+      assert.equal(raceUrlB, `http://127.0.0.1:${testPort}`);
+      const health2 = await (await fetch(`http://127.0.0.1:${testPort}/health`)).json();
+      spawnedPid = health2.pid;
+    } finally {
+      try {
+        staleChild.kill();
+      } catch {}
+      if (spawnedPid > 0) {
+        try {
+          process.kill(spawnedPid);
+        } catch {}
+      }
+    }
+  },
+);
+
+// =========================================================================
+// V0.5 Chinese Markdown Outline/Draft -> Polish & Academic English LaTeX Bridge
+// =========================================================================
+await check(
+  "ZH-DRAFT-BRIDGE-V05",
+  "支持中文大纲/段落自动识别、跨语种科研事实守恒校验（防丢负号/防编造数值/防漏引文/防裸中文破坏 pdflatex）及大纲/中文下方/LaTeX章节三向插入与一键撤销",
+  async () => {
+    // 1. Outline vs Paragraph automatic classification
+    assert.equal(
+      detectChineseInputKind(
+        "- **[背景铺垫]** 低剂量 CT 扩散重建容易产生伪影\n- **[核心主张]** 提出物理门控残差约束 $L_{gate}$",
+      ),
+      "outline",
+    );
+    assert.equal(
+      detectChineseInputKind(
+        "尽管现有扩散模型在全剂量图像合成中表现优异 \\cite{ho2020}，但在极低光子计数条件下往往会在解剖边界附近引入结构幻觉，导致诊断可靠性下降 -0.12。",
+      ),
+      "paragraph",
+    );
+    assert.equal(detectChineseInputKind("单行文本但显式指定大纲", "outline"), "outline");
+
+    // 2. Cross-lingual scientific fact & LaTeX compile guard
+    const srcZh =
+      "在低剂量数据集上，我们的方法结合损失项 $L_{gate} = \\|\\Phi(x) - y\\|_2^2$ \\cite{ho2020}，如 \\ref{fig:overview} 所示，将伪影误差降低了 -0.12 并达到 94.5% 准确率，且无需额外配准参数。";
+    const goodEn =
+      "On the low-dose dataset, our method incorporates the loss $L_{gate} = \\|\\Phi(x) - y\\|_2^2$ \\cite{ho2020}, reducing artifact shift by -0.12 and achieving 94.5\\% accuracy as shown in Fig.~\\ref{fig:overview}, without extra registration parameters.";
+    const okCheck = verifyCrossLingualAcademicFacts({
+      sourceText: srcZh,
+      candidateText: goodEn,
+      action: "translate_en",
+      inputKind: "paragraph",
+    });
+    assert.equal(okCheck.ok, true, `Expected clean fact check, got: ${okCheck.warnings.join("; ")}`);
+
+    // Detect negative sign loss (-0.12 -> 0.12)
+    const signLostCheck = verifyCrossLingualAcademicFacts({
+      sourceText: srcZh,
+      candidateText: goodEn.replace("-0.12", "0.12"),
+      action: "translate_en",
+      inputKind: "paragraph",
+    });
+    assert.equal(signLostCheck.ok, false);
+    assert(signLostCheck.warnings.some((w) => w.includes("负号丢失")));
+
+    // Detect hallucinated quantitative metric when outline had no numbers
+    const hallucinatedCheck = verifyCrossLingualAcademicFacts({
+      sourceText: "- [实验结果] 在公开基准上对比主流扩散基线并汇报定量提升",
+      candidateText:
+        "Experiments on public benchmarks demonstrate that our model achieves 97.8\\% Dice score over diffusion baselines.",
+      action: "translate_en",
+      inputKind: "outline",
+    });
+    assert.equal(hallucinatedCheck.ok, false);
+    assert(hallucinatedCheck.warnings.some((w) => w.includes("未提供的定量数值")));
+
+    // Detect bare Chinese leaked into English LaTeX & unbalanced braces
+    const bareZhCheck = verifyCrossLingualAcademicFacts({
+      sourceText: "采用物理门控残差机制抑制伪影。",
+      candidateText: "We adopt a 物理门控 residual mechanism {to suppress artifacts.",
+      action: "translate_en",
+      inputKind: "paragraph",
+    });
+    assert.equal(bareZhCheck.ok, false);
+    assert(Boolean(bareZhCheck.structuralError));
+    assert(bareZhCheck.warnings.some((w) => w.includes("未注释中文")));
+
+    // 2b. Assist Write (Prompt-driven expansion/rewrite) & Default vs Command-driven Chinese Polish
+    const assistDir = dir("assist-write-v05");
+    const assistPrompt = buildChineseAcademicTransformPrompt({
+      paperDir: assistDir,
+      action: "assist_write",
+      text: "物理门控扩散先验可在极低光子数下保持解剖边缘清晰。",
+      inputKind: "paragraph",
+      userInstruction: "基于这句话扩写一段方法核心动机，对比无约束图像域扩散模型的局限性",
+    });
+    assert(assistPrompt.prompt.includes("【作者写作指令（最高优先级）】"));
+    assert(assistPrompt.prompt.includes("基于这句话扩写一段方法核心动机"));
+
+    const defaultPolishPrompt = buildChineseAcademicTransformPrompt({
+      paperDir: assistDir,
+      action: "polish_zh",
+      text: "这个方法其实挺好用的，能把伪影去掉不少。",
+      inputKind: "paragraph",
+    });
+    assert(defaultPolishPrompt.prompt.includes("默认直接润色模式"));
+
+    const cmdPolishPrompt = buildChineseAcademicTransformPrompt({
+      paperDir: assistDir,
+      action: "polish_zh",
+      text: "这个方法其实挺好用的，能把伪影去掉不少。",
+      inputKind: "paragraph",
+      userInstruction: "语气更克制客观，压缩到 25 字以内",
+    });
+    assert(cmdPolishPrompt.prompt.includes("【作者定制润色命令（最高优先级，必须严格执行）】"));
+    assert(cmdPolishPrompt.prompt.includes("语气更克制客观"));
+
+    const offlineAssist = buildOfflineChineseTransformFallback({
+      sourceText: "物理门控扩散先验抑制伪影",
+      action: "assist_write",
+      inputKind: "paragraph",
+      userInstruction: "扩写为方法动机段",
+    });
+    assert.equal(offlineAssist.options.length, 1);
+    assert(offlineAssist.options[0].text.includes("[待补充实验数据]"));
+
+    // Assist Write fact check allows metrics explicitly supplied in userInstruction, but flags unprompted invented metrics
+    const authorizedAssistCheck = verifyCrossLingualAcademicFacts({
+      sourceText: "我们在临床数据集上验证了门控模块。",
+      userInstruction: "扩写时补充实测提升 +2.4 dB",
+      candidateText: "我们在多中心临床队列上系统验证了物理门控模块，实测峰值信噪比提升 2.4 dB。",
+      action: "assist_write",
+      inputKind: "paragraph",
+    });
+    assert.equal(authorizedAssistCheck.ok, true);
+
+    const unpromptedMetricAssistCheck = verifyCrossLingualAcademicFacts({
+      sourceText: "我们在临床数据集上验证了门控模块。",
+      userInstruction: "按 C-C-C 扩写一段实验设计动机",
+      candidateText: "我们在临床数据集上验证了门控模块，取得了 98.7% 的准确率。",
+      action: "assist_write",
+      inputKind: "paragraph",
+    });
+    assert.equal(unpromptedMetricAssistCheck.ok, false);
+
+    // 3. Three-Way Smart Target Discovery & Atomic Insertion + Rollback
+    const bridgeDir = dir("zh-draft-bridge-v05");
+    write(
+      bridgeDir,
+      "main.tex",
+      [
+        "\\documentclass[11pt]{article}",
+        "\\begin{document}",
+        "\\begin{abstract}",
+        "Abstract text.",
+        "\\end{abstract}",
+        "\\input{sections/introduction}",
+        "\\input{sections/method}",
+        "\\end{document}",
+      ].join("\n"),
+    );
+    write(
+      bridgeDir,
+      "sections/introduction.tex",
+      "\\section{Introduction}\n\\label{sec:intro}\nExisting reconstruction pipelines face noise amplification.\n",
+    );
+    write(
+      bridgeDir,
+      "sections/method.tex",
+      "\\section{Methodology}\n\\label{sec:method}\n\nWrite content here.\n",
+    );
+    const mdInit = [
+      "# 论文构思与写作大纲",
+      "",
+      "## 五、逐节段落级写作大纲",
+      "### `sections/introduction.tex` — Introduction (`\\label{sec:intro}`)",
+      "- **[研究空缺]** 现有无约束扩散先验在极低剂量下容易产生解剖幻觉。",
+      "",
+      "### `sections/method.tex` — 方法设计 (`\\label{sec:method}`)",
+      "我们提出投影域物理一致性门控机制，通过残差算子 $R(x)$ 抑制非物理高频纹理。",
+      "",
+    ].join("\n");
+    write(bridgeDir, "IDEATION_OUTLINE.md", mdInit);
+
+    const targets = discoverDraftTargets({
+      paperDir: bridgeDir,
+      selectedText: "我们提出投影域物理一致性门控机制，通过残差算子 $R(x)$ 抑制非物理高频纹理。",
+      enclosingHeading: "### `sections/method.tex` — 方法设计 (`\\label{sec:method}`)",
+      sourceFile: "IDEATION_OUTLINE.md",
+    });
+    assert.equal(targets.matchedLatexTarget.texFile, "sections/method.tex");
+    assert.equal(targets.matchedLatexTarget.recommendedPlacement, "replace_placeholder");
+
+    const enMethodLatex =
+      "We propose a projection-domain physics-consistency gating mechanism that suppresses non-physical textures via the residual operator $R(x)$.";
+
+    // Target A: Insert below selected Chinese in IDEATION_OUTLINE.md
+    const insBelowMd = insertBridgedDraft({
+      paperDir: bridgeDir,
+      targetMode: "below_zh",
+      content: enMethodLatex,
+      contentLang: "en_latex",
+      sourceText: "我们提出投影域物理一致性门控机制，通过残差算子 $R(x)$ 抑制非物理高频纹理。",
+      sourceFile: "IDEATION_OUTLINE.md",
+    });
+    assert.equal(insBelowMd.targetFile, "IDEATION_OUTLINE.md");
+    assert(insBelowMd.updatedContent.includes("> **[学术英文 LaTeX]**"));
+    assert(insBelowMd.updatedContent.includes(enMethodLatex));
+    assert(Boolean(insBelowMd.backupId));
+
+    // Target B: Insert into outline section (e.g. from Chat bubble)
+    const introSec = targets.outlineSections.find((s) => s.linkedTexFile === "sections/introduction.tex");
+    assert(Boolean(introSec));
+    const insOutline = insertBridgedDraft({
+      paperDir: bridgeDir,
+      targetMode: "outline",
+      content: "在对话中进一步敲定的引言第三段中文贡献总结。",
+      contentLang: "zh",
+      outlineFile: "IDEATION_OUTLINE.md",
+      outlineSectionId: introSec.id,
+    });
+    assert(insOutline.updatedContent.includes("在对话中进一步敲定的引言第三段中文贡献总结。"));
+
+    // Target C: Insert into LaTeX corresponding section (replace_placeholder, then undo!)
+    const origMethodDisk = fs.readFileSync(path.join(bridgeDir, "sections/method.tex"), "utf8");
+    const insLatex = insertBridgedDraft({
+      paperDir: bridgeDir,
+      targetMode: "latex_target",
+      content: enMethodLatex,
+      contentLang: "en_latex",
+      sourceText: "我们提出投影域物理一致性门控机制",
+      targetTexFile: "sections/method.tex",
+      targetSectionId: targets.matchedLatexTarget.sectionId,
+      placementMode: "replace_placeholder",
+      keepZhComment: true,
+    });
+    const afterMethodDisk = fs.readFileSync(path.join(bridgeDir, "sections/method.tex"), "utf8");
+    assert(!afterMethodDisk.includes("Write content here."));
+    assert(afterMethodDisk.includes("% [ZH] 我们提出投影域物理一致性门控机制"));
+    assert(afterMethodDisk.includes(enMethodLatex));
+    assert.equal(hasUncommentedChineseInLatex(afterMethodDisk), false);
+
+    // Verify 1-click rollback restores exact original sections/method.tex
+    const reverted = await undoBatchChanges(bridgeDir, insLatex.backupId);
+    assert.equal(reverted.ok, true);
+    assert.equal(fs.readFileSync(path.join(bridgeDir, "sections/method.tex"), "utf8"), origMethodDisk);
+
+    // Target B2: Selecting temporary bare Chinese inside a .tex file auto-comments Chinese & inserts English below
+    write(
+      bridgeDir,
+      "sections/temp_zh.tex",
+      "\\section{Ablation}\n消融实验表明去除物理门控后伪影显著上升。\n",
+    );
+    const insBelowTex = insertBridgedDraft({
+      paperDir: bridgeDir,
+      targetMode: "below_zh",
+      content: "Ablation studies indicate that removing physics gating markedly increases artifacts.",
+      contentLang: "en_latex",
+      sourceText: "消融实验表明去除物理门控后伪影显著上升。",
+      sourceFile: "sections/temp_zh.tex",
+    });
+    assert(insBelowTex.updatedContent.includes("% [ZH] 消融实验表明去除物理门控后伪影显著上升。"));
+    assert.equal(hasUncommentedChineseInLatex(insBelowTex.updatedContent), false);
   },
 );
 

@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import path from "node:path";
 import { type RouteContext, safeResolve } from "./context.js";
 import { AppError } from "../../lib/files.js";
 import { readRequestBody, sendJson } from "../httpBoundary.js";
@@ -160,8 +161,12 @@ export async function compilationRoute({ req, res, url, active }: RouteContext) 
               errors: [gitDiffRes.message],
             };
           }
+          const entryAbs = safeResolve(active.paperDir, entryTex) || outTarget;
+          const baseDir = path.dirname(entryAbs);
+          const outDir = path.dirname(outTarget);
           const compileRes = await compileLatex({
             texFile: outTarget,
+            ...(outDir !== baseDir ? { cwd: baseDir, outputDir: outDir } : {}),
             signal,
             engine,
             useLatexmk: true,
@@ -206,7 +211,15 @@ export async function compilationRoute({ req, res, url, active }: RouteContext) 
         if (!diffRes.success) {
           return { success: false, message: diffRes.message, errors: [diffRes.message] };
         }
-        const compileRes = await compileLatex({ signal, texFile: outTarget, engine, useLatexmk: true });
+        const baseDir = path.dirname(newTarget);
+        const outDir = path.dirname(outTarget);
+        const compileRes = await compileLatex({
+          signal,
+          texFile: outTarget,
+          ...(outDir !== baseDir ? { cwd: baseDir, outputDir: outDir } : {}),
+          engine,
+          useLatexmk: true,
+        });
         return {
           ...compileRes,
           diffMessage: diffRes.message,

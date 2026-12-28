@@ -136,9 +136,8 @@ export function sha1Hash(content: string): string {
  *
  * Optimizations performed:
  * 1. Strips full-line comments (`^\s*%.*$`) that frequently hold old commented-out paragraphs.
- * 2. Compresses large preamble blocks before `\begin{document}` (keeping only `\documentclass`, `\title`, `\author`).
- * 3. Collapses heavy `tikzpicture` / `pgfplots` raw coordinate blocks while preserving `\caption` and `\label`.
- * 4. Collapses 3+ consecutive blank lines down to `\n\n`.
+ * 2. Compresses large preamble blocks before `\begin{document}` (keeping only `\documentclass`, `\title`, `\author`, `\date`).
+ * 3. Collapses 3+ consecutive blank lines down to `\n\n`.
  */
 export function compactLatexForPrompt(
   rawLatex: string,

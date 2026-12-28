@@ -71,13 +71,16 @@ async function loadInfo(resetSelection = false) {
   updateTopBarConfigAndHighlightBadges();
   void refreshGitOverviewSilent();
 
-  $("paperDirText").textContent = state.workspace ? state.workspace.paperDir : "-";
+  $("paperDirText").textContent = state.workspace ? formatPathDisplay(state.workspace.paperDir, 38) : "-";
+  $("paperDirText").title = state.workspace ? state.workspace.paperDir : "";
   if (state.workspace && state.workspace.codeDir) {
-    $("codeDirText").textContent = state.workspace.codeDir;
+    $("codeDirText").textContent = formatPathDisplay(state.workspace.codeDir, 30);
+    $("codeDirText").title = state.workspace.codeDir;
     $("copyCodeDirBtn").style.display = "inline-block";
     $("openCodeDirBtn").style.display = "inline-block";
   } else {
-    $("codeDirText").textContent = "未关联（点上方「论文库」配置）";
+    $("codeDirText").textContent = "未关联（点「论文库」配置）";
+    $("codeDirText").title = "可关联实验代码仓库以供智能体核对公式、配置与超参数";
     $("copyCodeDirBtn").style.display = "none";
     $("openCodeDirBtn").style.display = "none";
   }
@@ -105,6 +108,9 @@ async function loadInfo(resetSelection = false) {
   // Restore per-workspace saved snapshot on initial boot or workspace switch
   const isWsSwitchOrInitial = resetSelection || !prevWsId;
   if (isWsSwitchOrInitial) {
+    if (typeof resetIdeationStateForWorkspaceSwitch === "function") {
+      resetIdeationStateForWorkspaceSwitch();
+    }
     const restore = recoveryFile();
     if (restore && !(await openFile(restore.path, restore.scope))) {
       const draft = recoverDraft(state.workspace.binding);
@@ -134,6 +140,8 @@ async function loadInfo(resetSelection = false) {
   if (!state.activePdf && state.pdfFiles.length) {
     const entryStemPdf = pickDefaultEntryTex().replace(/\.tex$/i, ".pdf");
     openPdf(state.pdfFiles.includes(entryStemPdf) ? entryStemPdf : state.pdfFiles[0], false);
+  } else if (!state.activePdf && !state.rawPdfMode) {
+    void renderInteractivePdfInto("pdfInteractiveView", "", false);
   }
 
   if (layout.showCompare && !state.cmpPdf && state.pdfFiles.length) {
@@ -312,6 +320,7 @@ async function openFile(relPath, scope = "paper") {
   updateLineNumbers();
   updateDirtyState();
   renderLists();
+  if (typeof updateContextualWritingGuidePill === "function") updateContextualWritingGuidePill();
 
   if (relPath.toLowerCase().endsWith(".md")) {
     if (!layout.showPreview) {

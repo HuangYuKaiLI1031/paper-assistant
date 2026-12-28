@@ -1075,7 +1075,7 @@ function buildStandalonePlotScript(specRelPath: string, spec: ReproduciblePlotSp
     `// Reproducible scientific plot regeneration script (${spec.figureBaseName})`,
     `// Spec: ${specRelPath} | Plot type: ${spec.plotType}`,
     'import path from "node:path";',
-    'import { fileURLToPath } from "node:url";',
+    'import { fileURLToPath, pathToFileURL } from "node:url";',
     "",
     "const here = path.dirname(fileURLToPath(import.meta.url));",
     "const paperDir = path.resolve(here, " +
@@ -1085,11 +1085,11 @@ function buildStandalonePlotScript(specRelPath: string, spec: ReproduciblePlotSp
     "",
     "export async function regenerate(appDistRoot) {",
     '  const modPath = path.resolve(appDistRoot || process.cwd(), "dist/ui/reproduciblePlots.js");',
-    "  const { redrawSavedPlot } = await import(modPath);",
+    "  const { redrawSavedPlot } = await import(pathToFileURL(modPath).href);",
     "  return redrawSavedPlot({ paperDir, specRelPath });",
     "}",
     "",
-    "if (import.meta.url === `file://${process.argv[1]?.replace(/\\\\/g, '/')}`) {",
+    "if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {",
     "  regenerate(process.env.PAPER_ASSISTANT_ROOT).then((res) => {",
     '    console.log("Regenerated:", res.svgRelPath, res.pdfRelPath);',
     "  });",
@@ -1949,6 +1949,23 @@ export function generateReproduciblePlot(params: {
     heightPt,
     lockedSeriesColors,
   };
+
+  const unsupportedPdfGlyphs = new Set<string>();
+  for (const p of primitives) {
+    if (p.kind !== "text") continue;
+    const normalized = p.text.replace(/—|–/g, "-").replace(/µ|μ/g, "u");
+    for (const ch of normalized) {
+      if (ch === " ") continue;
+      const glyphKey = ch >= "a" && ch <= "z" ? ch.toUpperCase() : ch;
+      if (!VECTOR_GLYPH_STROKES[glyphKey]) unsupportedPdfGlyphs.add(ch);
+    }
+  }
+  if (unsupportedPdfGlyphs.size > 0) {
+    const sample = [...unsupportedPdfGlyphs].slice(0, 6).join("、");
+    warnings.push(
+      `SVG 预览可正常显示全部字符，但零依赖矢量 PDF 轮廓字库暂不支持非 ASCII/中文/希腊字符（如 ${sample}，将在 .pdf 中显示为方框）；建议图内坐标轴与图例使用英文/ASCII 标签，在 LaTeX \\caption 中撰写中文说明。`,
+    );
+  }
 
   const svgContent = renderPrimitivesToSvg(widthPt, heightPt, primitives);
   const pdfBuffer = renderPrimitivesToVectorPdf(widthPt, heightPt, primitives);

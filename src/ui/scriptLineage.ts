@@ -696,11 +696,13 @@ export async function executeLinkedScriptAndCompare(params: {
   const gitCommit = await getGitCommitIfPresent(scriptBase);
   const resolved = await resolveRuntimeCommand(link.runtime);
   const seed = (params.seedOverride ?? link.randomSeed ?? "").trim();
+  const validPythonHashSeed = seed === "random" || (/^\d+$/.test(seed) && Number(seed) <= 4294967295);
 
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PYTHONIOENCODING: "utf-8",
-    ...(seed ? { PA_SEED: seed, PYTHONHASHSEED: seed } : {}),
+    ...(seed ? { PA_SEED: seed } : {}),
+    ...(validPythonHashSeed ? { PYTHONHASHSEED: seed } : {}),
   };
 
   let runArgs: string[];
@@ -708,11 +710,13 @@ export async function executeLinkedScriptAndCompare(params: {
     // Execute code cells sequentially in Python without needing Jupyter kernel daemon
     const runner = [
       "import json, sys",
-      "nb = json.load(open(sys.argv[1], encoding='utf-8'))",
-      "ns = {}",
+      "with open(sys.argv[1], encoding='utf-8') as _f:",
+      "    nb = json.load(_f)",
+      "ns = {'__name__': '__main__', '__file__': sys.argv[1]}",
       "for c in nb.get('cells', []):",
       "    if c.get('cell_type') == 'code':",
-      "        exec(''.join(c.get('source', [])), ns)",
+      "        src = c.get('source') or []",
+      "        exec(src if isinstance(src, str) else ''.join(src), ns)",
     ].join("\n");
     runArgs = [...resolved.prefixArgs, "-c", runner, scriptAbs];
   } else {

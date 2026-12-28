@@ -522,15 +522,26 @@ function renderMarkdown(md) {
   };
 
   const inlineFmt = (text) => {
+    const tokens = [];
+    const stash = (htmlFrag) => {
+      const key = "\u0000PA" + tokens.length + "\u0000";
+      tokens.push(htmlFrag);
+      return key;
+    };
     let t = escapeHtml(text);
-    t = t.replace(/`([^`]+)`/g, "<code>$1</code>");
+    t = t.replace(/`([^`]+)`/g, (_, code) => stash("<code>" + code + "</code>"));
+    t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, label, url) =>
+      stash(
+        '<a href="' +
+          url +
+          '" target="_blank" rel="noopener noreferrer" style="color:var(--accent);">' +
+          label +
+          "</a>",
+      ),
+    );
     t = t.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     t = t.replace(/\*([^*]+)\*/g, "<em>$1</em>");
-    t = t.replace(
-      /\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g,
-      '<a href="$2" target="_blank" style="color:var(--accent);">$1</a>',
-    );
-    return t;
+    return t.replace(/\u0000PA(\d+)\u0000/g, (_, idx) => tokens[Number(idx)] || "");
   };
 
   for (const line of lines) {

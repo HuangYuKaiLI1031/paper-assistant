@@ -207,21 +207,24 @@ async function refreshSchedulerOverview(renderModal = false) {
 
     qBox.querySelectorAll("[data-jump-task]").forEach((b) => {
       b.onclick = async () => {
-        const targetWs = b.dataset.jumpWs;
-        const tId = b.dataset.jumpTask;
-        $("schedulerModal").classList.remove("open");
-        if (state.workspace && targetWs && targetWs !== state.workspace.id) {
-          await switchWorkspaceSeamless(targetWs);
-        }
-        if (!layout.showAi) toggleAiPane(true);
-        switchAiSubTab("review");
-        const dRes = await fetch("/api/tasks/detail?id=" + encodeURIComponent(tId));
-        if (dRes.ok) {
-          const dData = await dRes.json();
-          if (dData.task && dData.task.result && !fullReviewState.items.length) {
-            consumeCompletedReviewTask(dData.task);
+        try {
+          const targetWs = b.dataset.jumpWs;
+          const tId = b.dataset.jumpTask;
+          $("schedulerModal").classList.remove("open");
+          if (state.workspace && targetWs && targetWs !== state.workspace.id) {
+            await switchWorkspaceSeamless(targetWs);
+            return;
           }
-        }
+          if (!layout.showAi) toggleAiPane(true);
+          switchAiSubTab("review");
+          const dRes = await fetch("/api/tasks/detail?id=" + encodeURIComponent(tId));
+          if (dRes.ok) {
+            const dData = await dRes.json();
+            if (dData.task && dData.task.result && !fullReviewState.items.length) {
+              consumeCompletedReviewTask(dData.task);
+            }
+          }
+        } catch {}
       };
     });
   } catch {}
