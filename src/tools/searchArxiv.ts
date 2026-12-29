@@ -35,10 +35,13 @@ export function parseArxivFeed(xml: string): ArxivPaper[] {
   }).parse(xml) as { feed?: { entry?: Entry[] } };
   if (parsed.feed === undefined) throw new Error("arXiv 返回格式异常");
   return list(parsed.feed.entry).map((entry) => {
-    const id = clean(entry.id)
-      .replace(/^https?:\/\/arxiv\.org\/abs\//i, "")
-      .replace(/v\d+$/, "");
-    if (!id || id.startsWith("http") || id.includes("api/errors") || !/^[A-Za-z0-9./-]+$/.test(id))
+    const rawId = clean(entry.id);
+    if (rawId.includes("api/errors")) {
+      const detail = clean(entry.summary);
+      throw new Error("arXiv 检索语法或服务错误" + (detail ? "：" + detail.slice(0, 140) : ""));
+    }
+    const id = rawId.replace(/^https?:\/\/arxiv\.org\/abs\//i, "").replace(/v\d+$/, "");
+    if (!id || id.startsWith("http") || !/^[A-Za-z0-9./-]+$/.test(id))
       throw new Error("arXiv 返回无效的论文标识");
     const published = clean(entry.published);
     const year = published.match(/^\d{4}/)?.[0] ?? "";
@@ -103,12 +106,18 @@ export async function searchArxiv(
     return (await get(identifier)).filter((p) => p.id.toLowerCase() === id);
   }
   if (/^(?:ti|au|abs|cat|co|jr|rn|all|doi):/i.test(input)) return get(input);
+  // Strip non-field subtitle colons (e.g. "Segment Anything: A Foundation Model") so arXiv Lucene doesn't misparse "Anything:" as an invalid field prefix.
+  const sanitized = input.includes(":") ? input.replace(/:/g, " ").replace(/\s+/g, " ").trim() : input;
   // Multiword titles get buried by the API's broad all: matching. Keep keyword
   // recall when no exact title is returned and respect explicit field queries.
-  if (input.split(/\s+/).length >= 4 && input.length <= 240 && !/["():]|\b(?:AND|OR|ANDNOT)\b/.test(input)) {
-    const titleHits = await get('ti:"' + input + '"');
+  if (
+    sanitized.split(/\s+/).length >= 4 &&
+    sanitized.length <= 240 &&
+    !/["()]|\b(?:AND|OR|ANDNOT)\b/.test(sanitized)
+  ) {
+    const titleHits = await get('ti:"' + sanitized + '"');
     const matches = titleHits.filter((p) => normalizeTitle(p.title) === normalizeTitle(input));
     if (matches.length) return matches;
   }
-  return get("all:" + input);
+  return get("all:" + sanitized);
 }

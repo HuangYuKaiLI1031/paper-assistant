@@ -40,7 +40,6 @@ import {
   listAgentModels,
   listEnrichedSessions,
   listInstalledAgents,
-  listOrcaBots,
   loadRoutingPolicy,
   readAgentSession,
   resetRoleSessionPool,
@@ -58,6 +57,13 @@ import { countCorpusItems } from "./referenceCorpus.js";
 import { inspectEnvironmentCapabilities, populateStarterFilesInDir } from "./envCheck.js";
 import { taskScheduler } from "./scheduler.js";
 import { loadTokenMetrics, resetTokenMetrics, TaskTier } from "./tokenOptimizer.js";
+import {
+  auditWorkspacePools,
+  listPaperBackups,
+  previewPaperBackupFile,
+  prunePaperBackups,
+  restoreFromPaperBackup,
+} from "./backupManager.js";
 
 function parseArgs(): { dir: string; port: number } {
   const args = process.argv.slice(2);
@@ -445,6 +451,41 @@ const server = http.createServer(async (req, res) => {
     if (/^\/api\/(file|folder)(?:\/|$)/.test(url.pathname)) {
       return await filesRoute(req, res, url, active);
     }
+    if (req.method === "GET" && url.pathname === "/api/pools/audit") {
+      return sendJson(res, 200, {
+        ok: true,
+        report: auditWorkspacePools(active.paperDir, active.codeDir),
+      });
+    }
+    if (req.method === "GET" && url.pathname === "/api/backups/list") {
+      const limit = Number(url.searchParams.get("limit") ?? 80);
+      return sendJson(res, 200, {
+        ok: true,
+        ...listPaperBackups(active.paperDir, Number.isFinite(limit) ? limit : 80),
+      });
+    }
+    if (req.method === "POST" && url.pathname === "/api/backups/preview") {
+      const body = await readRequestBody(req);
+      const preview = await previewPaperBackupFile(active.paperDir, String(body.backupId), String(body.path));
+      return sendJson(res, 200, { ok: true, preview });
+    }
+    if (req.method === "POST" && url.pathname === "/api/backups/restore") {
+      const body = await readRequestBody(req);
+      const out = restoreFromPaperBackup(active.paperDir, {
+        backupId: String(body.backupId),
+        paths: Array.isArray(body.paths) ? body.paths.map(String) : undefined,
+        preview: body.preview === true,
+      });
+      return sendJson(res, 200, out);
+    }
+    if (req.method === "POST" && url.pathname === "/api/backups/prune") {
+      const body = await readRequestBody(req);
+      const out = prunePaperBackups(active.paperDir, {
+        keepLatest: typeof body.keepLatest === "number" ? body.keepLatest : undefined,
+        onlyRoutineSaves: body.onlyRoutineSaves !== undefined ? Boolean(body.onlyRoutineSaves) : undefined,
+      });
+      return sendJson(res, 200, out);
+    }
 
     const controller = new AbortController();
     res.once("close", () => {
@@ -520,16 +561,14 @@ const server = http.createServer(async (req, res) => {
     // --- Enriched Orca Multi-Agent & Session Management APIs ---
     if (req.method === "GET" && url.pathname === "/api/agents") {
       const force = url.searchParams.get("force") === "1";
-      const [installed, sessions, bots, modelsCatalog] = await Promise.all([
+      const [installed, sessions, modelsCatalog] = await Promise.all([
         listInstalledAgents(force).catch(() => []),
         listEnrichedSessions(active, force).catch(() => []),
-        listOrcaBots(force).catch(() => []),
         listAgentModels(force).catch(() => []),
       ]);
       sendJson(res, 200, {
         installed,
         sessions,
-        bots,
         modelsCatalog,
         taskRoleMetas: TASK_ROLE_METAS,
         globalSettings: loadGlobalSettings(),

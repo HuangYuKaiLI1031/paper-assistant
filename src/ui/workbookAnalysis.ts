@@ -1,8 +1,17 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { XMLParser } from "fast-xml-parser";
-import { AppError, resolveUnder, withFileLocks, writeJson } from "../lib/files.js";
+import {
+  AppError,
+  fileVersion,
+  publish,
+  resolveUnder,
+  versionOf,
+  withFileLocks,
+  writeJson,
+} from "../lib/files.js";
 
 export type WorkbookColumnType = "auto" | "text" | "id" | "number" | "date" | "category";
 
@@ -505,6 +514,8 @@ function analysisLogPath(paperDir: string): string {
  */
 function parseXlsxWorkbookFull(params: {
   paperDir: string;
+  codeDir?: string;
+  scope?: "paper" | "code";
   fileRelPath: string;
   sheetName?: string;
   headerRow?: number;
@@ -514,7 +525,11 @@ function parseXlsxWorkbookFull(params: {
 }): { report: WorkbookInspectionReport; allRows: WorkbookPreviewRow[] } {
   const rel = params.fileRelPath.trim().replace(/\\/g, "/");
   if (!/\.xlsx?m?$/i.test(rel)) throw new AppError(400, "请选择 .xlsx 或 .xlsm 工作簿文件");
-  const abs = resolveUnder(params.paperDir, rel);
+  const baseDir = params.scope === "code" ? params.codeDir : params.paperDir;
+  if (!baseDir || !existsSync(baseDir)) {
+    throw new AppError(400, params.scope === "code" ? "尚未配置关联代码目录 (codeDir)" : "论文目录不存在");
+  }
+  const abs = resolveUnder(baseDir, rel);
   if (!existsSync(abs) || !statSync(abs).isFile()) {
     throw new AppError(404, `找不到工作簿文件: ${rel}`);
   }
@@ -703,6 +718,8 @@ function parseXlsxWorkbookFull(params: {
 
 export function inspectXlsxWorkbook(params: {
   paperDir: string;
+  codeDir?: string;
+  scope?: "paper" | "code";
   fileRelPath: string;
   sheetName?: string;
   headerRow?: number;
@@ -719,6 +736,8 @@ export function inspectXlsxWorkbook(params: {
  */
 export function runWorkbookAnalysisPipeline(params: {
   paperDir: string;
+  codeDir?: string;
+  scope?: "paper" | "code";
   fileRelPath: string;
   sheetName?: string;
   headerRow?: number;
@@ -732,6 +751,8 @@ export function runWorkbookAnalysisPipeline(params: {
 } {
   const { report: fullInspection, allRows } = parseXlsxWorkbookFull({
     paperDir: params.paperDir,
+    codeDir: params.codeDir,
+    scope: params.scope,
     fileRelPath: params.fileRelPath,
     sheetName: params.sheetName,
     headerRow: params.headerRow,
@@ -931,4 +952,144 @@ export function restoreWorkbookAnalysisFromBackup(paperDir: string): {
     writeJson(fp, parsed);
     return { ok: true, records: loadWorkbookAnalysisLog(paperDir).records };
   });
+}
+
+function escapeCsvCell(val: string): string {
+  if (/[",\r\n]/.test(val)) {
+    return `"${val.replace(/"/g, '""')}"`;
+  }
+  return val;
+}
+
+/**
+ * Exports a selected XLSX/XLSM sheet (from either `paperDir` or `codeDir`) into `<paperDir>/data/*.csv`
+ * with optional non-destructive filter/unit/dedup steps and atomic backup before overwrite,
+ * bridging raw Excel workbooks directly into the Booktabs Table & Reproducible Plot data pool.
+ */
+export function exportWorkbookSheetToCsv(params: {
+  paperDir: string;
+  codeDir?: string;
+  scope?: "paper" | "code";
+  fileRelPath: string;
+  sheetName?: string;
+  headerRow?: number;
+  columnTypeOverrides?: Record<string, WorkbookColumnType>;
+  steps?: WorkbookTransformStep[];
+  targetCsvRelPath?: string;
+  overwrite?: boolean;
+}): {
+  ok: true;
+  csvRelPath: string;
+  sheetName: string;
+  headers: string[];
+  rowCount: number;
+  version: string;
+  backupId?: string;
+} {
+  const { report, allRows } = parseXlsxWorkbookFull({
+    paperDir: params.paperDir,
+    codeDir: params.codeDir,
+    scope: params.scope,
+    fileRelPath: params.fileRelPath,
+    sheetName: params.sheetName,
+    headerRow: params.headerRow,
+    columnTypeOverrides: params.columnTypeOverrides,
+    previewOffset: 0,
+    previewLimit: 500,
+  });
+
+  let rowsToExport = allRows;
+  if (params.steps && params.steps.length) {
+    // Re-run pipeline over full dataset by reconstructing filtered rows directly
+    let working = allRows.map((r) => ({ ...r, cells: { ...r.cells } }));
+    for (const step of params.steps) {
+      if (step.kind === "exclude_hidden_rows") {
+        working = working.filter((r) => !r.isHidden);
+      } else if (step.kind === "filter_rows" && report.headers.includes(step.column)) {
+        working = working.filter((r) => {
+          const raw = (r.cells[step.column] ?? "").trim();
+          if (step.op === "not_missing") return !MISSING_TOKENS.has(raw.toLowerCase());
+          if (step.op === "eq") return raw === String(step.value ?? "");
+          if (step.op === "neq") return raw !== String(step.value ?? "");
+          const num = Number(raw);
+          const target = Number(step.value);
+          if (!Number.isFinite(num) || !Number.isFinite(target)) return false;
+          if (step.op === "gt") return num > target;
+          if (step.op === "gte") return num >= target;
+          if (step.op === "lt") return num < target;
+          return num <= target;
+        });
+      } else if (step.kind === "convert_unit" && report.headers.includes(step.column)) {
+        if (Number.isFinite(step.factor) && step.factor !== 0) {
+          for (const r of working) {
+            const num = Number((r.cells[step.column] ?? "").trim());
+            if (Number.isFinite(num) && (r.cells[step.column] ?? "").trim() !== "") {
+              r.cells[step.column] = String(Number((num * step.factor).toPrecision(10)));
+            }
+          }
+        }
+      } else if (step.kind === "deduplicate") {
+        const keys = step.keyColumns.filter((k) => report.headers.includes(k));
+        if (keys.length) {
+          const seen = new Set<string>();
+          working = working.filter((r) => {
+            const sig = JSON.stringify(keys.map((k) => r.cells[k] ?? ""));
+            if (seen.has(sig)) return false;
+            seen.add(sig);
+            return true;
+          });
+        }
+      }
+    }
+    rowsToExport = working;
+  }
+
+  const sanitizeSlug = (s: string) =>
+    s
+      .trim()
+      .replace(/[\\/:*?"<>|\x00-\x1f]+/g, "_")
+      .replace(/\s+/g, "_")
+      .replace(/[. ]+$/g, "") || "sheet";
+
+  const stem = sanitizeSlug(path.posix.basename(report.fileRelPath).replace(/\.xlsx?m?$/i, ""));
+  const sheetSlug = sanitizeSlug(report.selectedSheet);
+  const defaultRel = `data/${stem}_${sheetSlug}.csv`;
+  const csvRelPath = (params.targetCsvRelPath?.trim() || defaultRel).replace(/\\/g, "/");
+  if (!/\.csv$/i.test(csvRelPath)) {
+    throw new AppError(400, "导出目标文件名必须以 .csv 结尾");
+  }
+  const dstAbs = resolveUnder(params.paperDir, csvRelPath);
+  const exists = existsSync(dstAbs);
+  if (exists && !statSync(dstAbs).isFile()) {
+    throw new AppError(409, `目标路径已存在同名目录: ${csvRelPath}`);
+  }
+  if (exists && params.overwrite !== true) {
+    throw new AppError(409, `已存在同名数据文件 ${csvRelPath}，勾选覆盖后将自动备份旧文件`);
+  }
+
+  const lines = [
+    report.headers.map(escapeCsvCell).join(","),
+    ...rowsToExport.map((r) => report.headers.map((h) => escapeCsvCell(r.cells[h] ?? "")).join(",")),
+  ];
+  const csvText = lines.join("\n") + "\n";
+  const before = exists ? fileVersion(dstAbs) : null;
+  const nextVer = versionOf(csvText);
+  const backupDir =
+    before === nextVer
+      ? undefined
+      : publish(
+          [{ file: dstAbs, before, data: csvText }],
+          `从工作簿导出数据池 CSV: ${report.fileRelPath} [${report.selectedSheet}]`,
+          { paperDir: params.paperDir },
+        );
+
+  return {
+    ok: true,
+    csvRelPath,
+    sheetName: report.selectedSheet,
+    headers: report.headers,
+    rowCount: rowsToExport.length,
+    version: nextVer,
+    ...(backupDir ? { backupId: path.basename(backupDir) } : {}),
+  };
 }

@@ -24,9 +24,12 @@ import {
   journalScopePrompt,
   validatedScope,
   usableWritingText,
+  writingPassages,
   journalDigest,
   journalWritingPrompt,
 } from "./journalWriting.js";
+import { extractPdfLayout } from "./pdfInteractive.js";
+import { extractJsonObjectFromLlm } from "../lib/jsonExtract.js";
 import { randomUUID } from "node:crypto";
 import {
   AppError,
@@ -359,8 +362,29 @@ export function loadJournalStudy(paperDir: string) {
   );
 }
 
-async function extractPdfTextSample(absPdfPath: string, maxPages = 8): Promise<string> {
+async function extractPdfTextSample(absPdfPath: string, maxPages = 14): Promise<string> {
   if (!existsSync(absPdfPath)) return "";
+  try {
+    // Prefer two-column-aware bbox layout reconstruction (de-columnizes, strips running headers/footers, dehyphenates)
+    const layout = await extractPdfLayout(absPdfPath, "auto");
+    if (layout.pages.length > 0) {
+      const total = layout.pages.length;
+      const picked =
+        total <= maxPages
+          ? layout.pages
+          : [
+              ...layout.pages.slice(0, Math.max(4, maxPages - 4)),
+              ...layout.pages.slice(Math.max(maxPages - 4, total - 4)),
+            ];
+      const joined = picked
+        .map((p) => p.fullText.trim())
+        .filter(Boolean)
+        .join("\n\n");
+      if (joined.length >= 120) return joined;
+    }
+  } catch {
+    // Fall back to plain pdftotext below
+  }
   try {
     const { stdout } = await execFileAsync(
       "pdftotext",
@@ -528,18 +552,7 @@ async function sampleColorPaletteFromPdf(absPdfPath: string): Promise<string[]> 
 }
 
 function parseJsonObjectLoose(raw: string): Record<string, unknown> | null {
-  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : raw.trim();
-  const s = candidate.indexOf("{");
-  const e = candidate.lastIndexOf("}");
-  if (s >= 0 && e > s) {
-    try {
-      return JSON.parse(candidate.slice(s, e + 1)) as Record<string, unknown>;
-    } catch {
-      return null;
-    }
-  }
-  return null;
+  return extractJsonObjectFromLlm(raw);
 }
 
 /**
@@ -727,21 +740,34 @@ export async function addUploadedFilesToCorpus(params: {
         extractedText = samples[index];
       }
 
+      const isTexUpload = /\.tex$/i.test(safeName);
+      const texTitleMatch = isTexUpload
+        ? extractedText.match(/\\title(?:\[[^\]]*\])?\s*\{([^}\n]{4,220})\}/i)?.[1]?.trim()
+        : undefined;
+      const texAuthorMatch = isTexUpload
+        ? extractedText.match(/\\author(?:\[[^\]]*\])?\s*\{([^}\n]{2,220})\}/i)?.[1]?.trim()
+        : undefined;
+      const mastheadSkipRe =
+        /^(?:arxiv:|doi:|issn\b|vol(?:ume)?\.?\s*\d|contents lists available|sciencedirect|open access\b|ieee transactions|nature communications|research article\b|review article\b|received\s+\d|accepted\s+\d|published\s+online|copyright\s*©|\\documentclass|\\usepackage)/i;
       const nonEmptyLines = extractedText
         .split("\n")
         .map((l) => l.trim())
-        .filter((l) => l.length > 4 && !/^arxiv:/i.test(l));
-      const guessedTitle = nonEmptyLines[0]?.slice(0, 160) || safeName.replace(/\.[^.]+$/, "");
+        .filter((l) => l.length > 4 && !mastheadSkipRe.test(l));
+      const guessedTitle = (texTitleMatch || nonEmptyLines[0] || safeName.replace(/\.[^.]+$/, "")).slice(
+        0,
+        160,
+      );
       const absMatch = extractedText.match(
-        /abstract[\s:—-]*([\s\S]{80,1600}?)(?:\n\s*(?:1\.?\s+|I\.?\s+)?Introduction|\n\n\n)/i,
+        /(?:\\begin\{abstract\}|abstract[\s:—-]*)([\s\S]{80,1600}?)(?:\\end\{abstract\}|\n\s*(?:1\.?\s+|I\.?\s+)?Introduction|\n\n\n)/i,
       );
       const guessedAbstract = absMatch
         ? absMatch[1].replace(/\s+/g, " ").trim()
         : extractedText.slice(0, 750).replace(/\s+/g, " ").trim();
 
-      const yearMatch = extractedText.match(/\b((?:18|19|20)\d{2})\b/);
+      const yearMatch =
+        extractedText.match(/\b((?:19[89]\d|20[0-3]\d))\b/) ?? extractedText.match(/\b((?:18|19|20)\d{2})\b/);
       const year = yearMatch ? Number(yearMatch[1]) : 0;
-      const authors = nonEmptyLines[1]?.slice(0, 300) || "";
+      const authors = (texAuthorMatch || nonEmptyLines[1] || "").slice(0, 300);
       const doi = extractedText.match(/\b10\.\d{4,9}\/[^\s{}<>"]+/i)?.[0].replace(/[.,;]+$/, "");
       const arxivId = extractedText.match(/arxiv[:\s]+(\d{4}\.\d{4,5})/i)?.[1];
       const newItem: CorpusPaperItem = {
@@ -759,7 +785,7 @@ export async function addUploadedFilesToCorpus(params: {
         localFileRel: `corpora/${relInCorpora}`,
         fullTextStatus: "available",
         abstract: guessedAbstract,
-        textExcerpt: extractedText.slice(0, 11_000),
+        textExcerpt: extractedText.slice(0, 18_000),
         colorPaletteHex: palette,
         bibtex: buildBibtexEntry({ title: guessedTitle, authors, year, venue: "", doi, arxivId }),
         addedAt: Date.now(),
@@ -1035,12 +1061,21 @@ export async function crawlAcademicPapersIntoCorpus(params: {
           if (plan && !journalMatch) continue;
           const repositoryId = rawDoi && arxivIdentifier(rawDoi);
           if (venue && (repositoryId || w.type === "preprint" || w.is_retracted || w.is_paratext)) continue;
-          // OA URLs can be HTML summaries. For arXiv DOIs use the repository's canonical PDF.
+          // OA URLs can be HTML summaries; skip obvious HTML/DOI landing URLs so PDF download slots aren't wasted.
+          const looksLikeDirectPdfUrl = (u?: string) =>
+            Boolean(
+              u &&
+              !/^https?:\/\/(?:dx\.)?doi\.org\//i.test(u) &&
+              !/\.(?:html?|php|aspx?)(?:\?|$)/i.test(u) &&
+              !/\/\/(?:www\.)?ncbi\.nlm\.nih\.gov\/pmc\/articles\/PMC\d+\/?$/i.test(u),
+            );
           const bestPdf = repositoryId
             ? "https://arxiv.org/pdf/" + repositoryId
-            : [bestOaLoc.pdf_url, primaryLoc.pdf_url, oaObj.oa_url].find(
-                (url) => url && !(venue && /\/\/(?:[\w-]+\.)*arxiv\.org\//i.test(url)),
-              ) || "";
+            : [
+                bestOaLoc.pdf_url,
+                primaryLoc.pdf_url,
+                looksLikeDirectPdfUrl(oaObj.oa_url) ? oaObj.oa_url : "",
+              ].find((url) => url && !(venue && /\/\/(?:[\w-]+\.)*arxiv\.org\//i.test(url))) || "";
 
           let venueRank: number | undefined;
           if (params.track === "domain") {
@@ -1600,7 +1635,7 @@ export async function distillCorpusTrackProfile(params: {
           }]`,
           `摘要: ${(it.abstract || "").slice(0, 390)}`,
           it.textExcerpt && it.textExcerpt !== it.abstract
-            ? `正文与图注采样: ${it.textExcerpt.slice(0, 580)}`
+            ? `正文与图注采样: ${writingPassages(it.textExcerpt, it.abstract || "").slice(0, 960)}`
             : "",
           it.colorPaletteHex?.length ? `采样插图主色: ${it.colorPaletteHex.join(", ")}` : "",
         ]

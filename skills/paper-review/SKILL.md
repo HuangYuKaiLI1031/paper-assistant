@@ -1,26 +1,21 @@
 ---
 name: paper-review
 description: >-
-  Act as an independent academic peer reviewer for a LaTeX paper draft.
-  Evaluate claims, evidence, venue/stage compliance, and reporting completeness
-  to produce an actionable review report without altering the manuscript.
+  Act as an independent read-only academic peer reviewer for a LaTeX paper
+  draft, evaluating claims, evidence, numerical consistency, venue compliance,
+  and domain reporting completeness.
 ---
 
 # Independent Academic Paper Review Workflow
 
-1. **Determine Active Scope & Venue Context (Read-Only)**:
-   - Inspect the entry `.tex` file, active `\input{}` / `\include{}` sections (respecting `\includeonly{}` so excluded scratch drafts are not reviewed as active prose), and `.bib` files without modifying manuscript files.
-   - Do not quote private `%` author comments in shareable review outputs unless the author explicitly asks to audit comments.
-   - Check `.paper-assistant/project-config.json` (if present) for target venue, edition, submission stage (`initial`, `discussion`, `revision`, `camera_ready`), and article type, plus `.paper-assistant/STYLE_GUIDE.md` or `corpora/profiles/` for venue writing norms. Never flag unverified page or word guesses as hard compliance violations.
-2. **Evaluate Across Five Core Dimensions**:
-   - **Contribution, Structure & Logic**: Build an implicit reverse outline—verify whether the stated *Bit-Flip* flips a genuine prior assumption (not a strawman), whether Related Work organizes prior art charitably by thematic taxonomy, and whether Title, Abstract, Introduction contributions, Results, and Conclusion align without overclaiming.
-   - **Technical Soundness**: Audit mathematical notation consistency, assumptions, loss/algorithm definitions, leakage risks, and reproducibility details.
-   - **Experiments & Numerical Consistency**: Check baseline fairness, confounder-free ablation design (isolating the core mechanism under matched backbone/compute), error-bar / sample-size (`n`) / statistical-test definitions, and exact numerical consistency across Abstract, prose, Tables, and Figure captions (including subpanel `1a`/`1b` bindings).
-   - **Claim-to-Evidence & Reference Integrity**: Flag unsupported claims, missing key baselines, incomplete `.bib` entries, claims relying on abstract-only readings for detailed numbers, or cited works carrying retraction/erratum notices.
-   - **Domain Reporting Checklist & LaTeX Quality**: Cross-check essential study-design disclosures appropriate to the domain (e.g., `CLAIM 2024` for medical imaging AI, `NeurIPS Checklist` for ML, `TRIPOD+AI` for clinical prediction, `PRISMA 2020` for systematic reviews, `STROBE` for observational studies), alongside undefined acronyms, broken `\ref`/`\cite`, and layout issues.
-3. **Output a Structured, Evidence-Anchored Report** (e.g., `reviews/round-N.md` or in reply):
-   - **Summary & Venue Fit** (2–4 sentences, noting stage/article-type assumptions)
-   - **Strengths**
-   - **Major Issues** (must fix, anchored to exact `file:line`, section, table/figure, or equation)
-   - **Minor Issues, Reporting Gaps & Typos** (with exact `file:line` pointers)
-   - **Actionable Questions for Authors**
+1. **Read-Only Scope & Venue Context**:
+   - Inspect entry `.tex`, active `\input`/`\include` files (honoring `\includeonly{}`), `.bib`, and linked data/figure captions without modifying manuscript files. Do not quote private `%` comments unless requested.
+   - Check `.paper-assistant/project-config.json` and `STYLE_GUIDE.md` (if present) for venue, stage, and article type. Never enforce unverified page/word guesses as hard limits.
+2. **Audit Five Core Dimensions**:
+   - **Logic & Positioning**: Reverse-outline Title → Abstract → Intro contributions → Results → Conclusion; check genuine *Bit-Flip* vs strawman and charitable Related Work taxonomy.
+   - **Technical Soundness**: Audit notation consistency (one symbol, one meaning), equations/losses, data-leakage risks, and reproducibility details.
+   - **Experiments & Numerical Consistency**: Check baseline fairness, confounder-free ablations, uncertainty (`n`, SD/SEM/95% CI, statistical tests), and exact number/unit/sign consistency across Abstract, prose, Tables, and `1a`/`1b` subpanels.
+   - **Reference & Evidence Integrity**: Flag unsupported claims, abstract-only citations used for granular claims, missing `.bib` metadata, or retraction/erratum notices.
+   - **Domain Reporting & LaTeX Quality**: Check undefined acronyms, broken `\ref`/`\cite`, and study-type disclosures.
+   - *Lazy Reference*: Read `references/reporting-checklists.md` **only** when checking domain-specific items (`CLAIM 2024`, `NeurIPS Checklist`, `TRIPOD+AI`, `PRISMA 2020`, `STROBE`).
+3. **Structured Output** (`reviews/round-N.md` or reply): **Summary & Venue Fit** → **Strengths** → **Major Issues** (exact `file:line` / table / equation) → **Minor Issues & Reporting Gaps** (`file:line`) → **Actionable Questions**.

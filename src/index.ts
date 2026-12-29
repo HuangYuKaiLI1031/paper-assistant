@@ -28,21 +28,12 @@ const server = new McpServer({
 
 server.tool(
   "compile_latex",
-  "Compile a LaTeX (.tex) file using latexmk or a direct TeX engine and return structured errors, warnings, and the generated PDF path.",
+  "Compile a LaTeX (.tex) file via latexmk or a direct TeX engine; returns PDF path, errors, warnings, and missing-glyph diagnostics.",
   {
-    texFile: z.string().describe("Path to the main .tex file to compile."),
-    engine: z
-      .enum(["pdflatex", "xelatex", "lualatex"])
-      .optional()
-      .describe("TeX engine to use (default: xelatex)."),
-    useLatexmk: z
-      .boolean()
-      .optional()
-      .describe("Whether to compile via latexmk for automatic multi-pass builds (default: true)."),
-    outputDir: z
-      .string()
-      .optional()
-      .describe("Optional output directory relative to the .tex file or absolute path."),
+    texFile: z.string().describe("Main .tex file path."),
+    engine: z.enum(["pdflatex", "xelatex", "lualatex"]).optional().describe("TeX engine (default: xelatex)."),
+    useLatexmk: z.boolean().optional().describe("Use latexmk multi-pass build (default: true)."),
+    outputDir: z.string().optional().describe("Optional output directory."),
   },
   async (params) => {
     const result = await compileLatex(params);
@@ -55,16 +46,10 @@ server.tool(
 
 server.tool(
   "search_arxiv",
-  "Search arXiv for real academic papers and return arXiv metadata and draft BibTeX entries for author verification.",
+  "Search arXiv for real papers and return verified metadata plus draft BibTeX entries.",
   {
-    query: z.string().describe("Keywords, paper title, arXiv ID/URL, or a field query such as ti: or au:."),
-    maxResults: z
-      .number()
-      .int()
-      .min(1)
-      .max(20)
-      .optional()
-      .describe("Maximum number of papers to return (default: 5)."),
+    query: z.string().describe("Keywords, title, arXiv ID/URL, or ti:/au: query."),
+    maxResults: z.number().int().min(1).max(20).optional().describe("Max results (default: 5)."),
   },
   async ({ query, maxResults }) => {
     const papers = await searchArxiv(query, maxResults ?? 5);
@@ -76,26 +61,14 @@ server.tool(
 
 server.tool(
   "latex_diff",
-  "Generate a marked-up latexdiff .tex file (with multi-file \\input flattening). Supports Git revision comparison (defaults to comparing against the previous Git round when paperDir + entryTex are provided) OR file-to-file comparison.",
+  "Generate a flattened latexdiff .tex file from Git revisions (paperDir + entryTex) or two .tex files (oldTexFile + newTexFile).",
   {
-    paperDir: z
-      .string()
-      .optional()
-      .describe("Paper directory for Git-based revision diffing (preferred over V1/V2 files)."),
-    entryTex: z
-      .string()
-      .optional()
-      .describe("Main .tex relative filename inside paperDir (e.g. 'main.tex') for Git diffing."),
-    baseRev: z
-      .string()
-      .optional()
-      .describe("Git base commit hash or tag (omit to automatically diff against the previous round)."),
-    targetRev: z
-      .string()
-      .optional()
-      .describe("Git target commit/tag or 'WORKTREE' (omit for smart default)."),
-    oldTexFile: z.string().optional().describe("Legacy mode: path to original .tex file."),
-    newTexFile: z.string().optional().describe("Legacy mode: path to revised .tex file."),
+    paperDir: z.string().optional().describe("Paper directory for Git revision diff."),
+    entryTex: z.string().optional().describe("Entry .tex relative path inside paperDir."),
+    baseRev: z.string().optional().describe("Base Git commit/tag (omit for previous round)."),
+    targetRev: z.string().optional().describe("Target Git commit/tag or 'WORKTREE'."),
+    oldTexFile: z.string().optional().describe("File-diff mode: old .tex path."),
+    newTexFile: z.string().optional().describe("File-diff mode: new .tex path."),
     outputTexFile: z.string().optional().describe("Output diff .tex path (default: 'paper_diff.tex')."),
   },
   async (params) => {
@@ -141,10 +114,8 @@ const previewFields = {
   publishPreviewId: z
     .string()
     .optional()
-    .describe(
-      "Pass a prior previewId only after reviewing its image and receiving user approval to publish a new copy.",
-    ),
-  approved: z.boolean().optional().describe("True only with explicit user approval of this exact preview."),
+    .describe("Preview ID to publish after user inspects the PNG preview and approves."),
+  approved: z.boolean().optional().describe("True only after explicit user approval of this preview."),
 };
 async function mcpFigure(
   tool: string,
@@ -190,18 +161,13 @@ async function mcpFigure(
 // --- Adobe Illustrator Academic Vector Figure MCP Tools ---
 server.tool(
   "illustrator_inspect",
-  "Check Adobe Illustrator status, inspect the active vector figure (dimensions in pt/mm, layers, text items, fonts), and optionally capture a visual screenshot via Orca computer-use.",
+  "Inspect Adobe Illustrator status, active artboard dimensions/layers/fonts, and optional PNG/window screenshot.",
   {
-    launchIfClosed: z
-      .boolean()
-      .optional()
-      .describe("Launch Adobe Illustrator if it is not currently running (default: false)."),
+    launchIfClosed: z.boolean().optional().describe("Launch Illustrator if closed (default: false)."),
     includeVisualCapture: z
       .boolean()
       .optional()
-      .describe(
-        "Export an artboard preview PNG and capture the live Illustrator window via Orca computer-use.",
-      ),
+      .describe("Export artboard preview PNG and Orca window screenshot."),
   },
   async ({ launchIfClosed, includeVisualCapture }) => {
     const status = await getIllustratorStatus(Boolean(launchIfClosed));
@@ -226,24 +192,16 @@ server.tool(
 
 server.tool(
   "illustrator_create_figure",
-  "Create a new publication-standard vector artboard (.ai) in Adobe Illustrator using Nature / IEEE / CVPR column presets and optional (a)(b)(c) multi-panel layout.",
+  "Create a publication vector artboard (.ai) in Illustrator with Nature/IEEE/CVPR column presets and optional (a)(b)(c) panels.",
   {
-    saveAiPath: z
-      .string()
-      .describe("Absolute path where the new .ai file should be saved (e.g. '.../figures/framework.ai')."),
+    saveAiPath: z.string().describe("Absolute .ai save path."),
     preset: z
       .enum(["nature-single", "nature-double", "ieee-single", "ieee-double", "cvpr-double", "custom"])
       .optional()
-      .describe("Journal column size preset (default: 'cvpr-double')."),
-    widthMm: z.number().optional().describe("Custom artboard width in millimeters."),
-    heightMm: z.number().optional().describe("Custom artboard height in millimeters."),
-    subPanelsCols: z
-      .number()
-      .int()
-      .min(0)
-      .max(6)
-      .optional()
-      .describe("Optional number of (a)(b)(c) subfigure columns to scaffold."),
+      .describe("Column preset (default: 'cvpr-double')."),
+    widthMm: z.number().optional().describe("Custom width (mm)."),
+    heightMm: z.number().optional().describe("Custom height (mm)."),
+    subPanelsCols: z.number().int().min(0).max(6).optional().describe("Subfigure panel columns (0-6)."),
   },
   async (params) => {
     const created = await serialIllustrator(() =>
@@ -263,9 +221,9 @@ server.tool(
 
 server.tool(
   "illustrator_open_file",
-  "Open an existing .ai, .pdf, .svg, .eps, or .png figure directly in Adobe Illustrator for vector inspection or editing.",
+  "Open a .ai, .pdf, .svg, .eps, or .png figure in Adobe Illustrator.",
   {
-    filePath: z.string().describe("Path to the figure file to open in Adobe Illustrator."),
+    filePath: z.string().describe("Figure file path."),
   },
   async ({ filePath }) => {
     const opened = await serialIllustrator(() => openFigureInIllustrator(filePath));
@@ -277,35 +235,29 @@ server.tool(
 
 server.tool(
   "illustrator_harmonize_style",
-  "Preview on a separate copy first, then publish with explicit user approval. Batch-unify all fonts and clamp font sizes to journal bounds (e.g. 7-10.5pt) while preserving original scientific colors by default (paletteId: 'none'), or optionally apply a colorblind-safe palette with locked series colors.",
+  "Preview on an isolated copy (publish only after approval): unify fonts and clamp sizes (7-10.5pt) while preserving scientific colors by default ('none'), or apply a colorblind-safe palette with locked series.",
   {
     ...previewFields,
     fontFamily: z
       .string()
       .optional()
-      .describe("PostScript font family name (e.g. 'ArialMT', 'Helvetica', 'TimesNewRomanPSMT')."),
-    minPt: z.number().optional().describe("Minimum allowed font size in pt (default: 7)."),
-    maxPt: z.number().optional().describe("Maximum allowed font size in pt (default: 10.5)."),
+      .describe("PostScript font (e.g. 'ArialMT', 'Helvetica', 'TimesNewRomanPSMT')."),
+    minPt: z.number().optional().describe("Min font pt (default: 7)."),
+    maxPt: z.number().optional().describe("Max font pt (default: 10.5)."),
     paletteId: z
       .enum(["none", "okabe-ito", "nature-slate", "ieee-classic"])
       .optional()
-      .describe(
-        "Optional academic color palette ('none' by default: unify fonts/sizes only and preserve all original colors).",
-      ),
+      .describe("Palette ('none' default preserves original colors)."),
     lockedColors: z
       .array(z.string().max(40))
       .max(32)
       .optional()
-      .describe(
-        "Original hex colors (e.g. ['#0066BB']) whose data series must keep their exact original color when recoloring.",
-      ),
+      .describe("Hex colors to keep unchanged when recoloring."),
     lockedSeriesNames: z
       .array(z.string().max(120))
       .max(32)
       .optional()
-      .describe(
-        "Legend or series labels (e.g. ['Ours', 'Baseline']) whose curves, bars, or markers must keep their original color.",
-      ),
+      .describe("Legend/series names (e.g. ['Ours']) to keep unchanged."),
   },
   async (params) => {
     const res = await mcpFigure("style", params, {
@@ -321,10 +273,10 @@ server.tool(
 
 server.tool(
   "illustrator_run_jsx",
-  "Request human approval before running advanced ES3 ExtendScript on an isolated Illustrator document copy. Scripts retain full host privileges. Preview first, publish only an approved new file.",
+  "Run elicited ES3 ExtendScript (with PA SDK) on an isolated figure copy; preview PNG first, publish only after user approval.",
   {
     ...previewFields,
-    jsxCode: z.string().max(128000).describe("ES3 ExtendScript function body, using the PA drawing SDK."),
+    jsxCode: z.string().max(128000).describe("ES3 ExtendScript body using PA SDK."),
   },
   async (params) => {
     const result = await mcpFigure("jsx", params, {
@@ -338,15 +290,15 @@ server.tool(
 
 server.tool(
   "illustrator_export_latex",
-  "Preview first and publish a separate copy with explicit user approval. Export the active Illustrator figure as an editable .ai master + cropped vector .pdf + high-DPI .png inside the paper's figures/ directory and generate the ready-to-insert LaTeX figure environment.",
+  "Preview first, publish after approval: export active figure as .ai + cropped vector .pdf + .png under figures/ and return LaTeX figure snippet.",
   {
     ...previewFields,
-    paperDir: z.string().describe("Root directory of the LaTeX paper."),
-    figureBaseName: z.string().describe("Base filename without extension (e.g. 'method_arch')."),
-    subDir: z.string().optional().describe("Subdirectory under paperDir (default: 'figures')."),
-    caption: z.string().optional().describe("LaTeX figure caption."),
-    label: z.string().optional().describe("LaTeX figure label (e.g. 'fig:method_arch')."),
-    doubleColumn: z.boolean().optional().describe("Use figure* two-column spanning environment."),
+    paperDir: z.string().describe("Paper root directory."),
+    figureBaseName: z.string().describe("Base filename without extension."),
+    subDir: z.string().optional().describe("Target subdirectory (default: 'figures')."),
+    caption: z.string().optional().describe("Figure caption."),
+    label: z.string().optional().describe("Figure label (e.g. 'fig:arch')."),
+    doubleColumn: z.boolean().optional().describe("Use figure* two-column float."),
   },
   async (params) => {
     const exported = await mcpFigure("export", params, { summary: "导出图稿副本" });

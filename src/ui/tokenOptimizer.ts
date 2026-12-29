@@ -132,12 +132,7 @@ export function sha1Hash(content: string): string {
 
 /**
  * Compacts LaTeX source before sending to an LLM WITHOUT altering any prose sentence characters,
- * guaranteeing that `originalLatex` exact string replacement continues to match 100% on disk!
- *
- * Optimizations performed:
- * 1. Strips full-line comments (`^\s*%.*$`) that frequently hold old commented-out paragraphs.
- * 2. Compresses large preamble blocks before `\begin{document}` (keeping only `\documentclass`, `\title`, `\author`, `\date`).
- * 3. Collapses 3+ consecutive blank lines down to `\n\n`.
+ * guaranteeing that `originalLatex` exact string replacement continues to match 100% on disk.
  */
 export function compactLatexForPrompt(
   rawLatex: string,
@@ -179,55 +174,11 @@ export function compactLatexForPrompt(
   };
 }
 
-/**
- * Extracts a tight paragraph/sentence-aligned LaTeX window around a hit offset
- * so local PDF click-to-suggest sends ~900 chars instead of 6,600 chars across 3 files.
- */
-export function extractSmartTexWindow(
-  rawContent: string,
-  hitOffset: number,
-  radiusChars = 520,
-): { snippet: string; savedTokens: number } {
-  const norm = rawContent.replace(/\r\n/g, "\n");
-  const fullCompact = compactLatexForPrompt(norm, { stripPreamble: true, stripComments: true });
-
-  if (fullCompact.compacted.length <= radiusChars * 2 + 250) {
-    return { snippet: fullCompact.compacted, savedTokens: fullCompact.savedTokens };
-  }
-
-  const center = hitOffset >= 0 ? hitOffset : 0;
-  let start = Math.max(0, center - radiusChars);
-  let end = Math.min(norm.length, center + radiusChars + 180);
-
-  // Snap outward to nearest line breaks so we never cut mid-macro or mid-sentence
-  const prevNl = norm.lastIndexOf("\n", start);
-  if (prevNl >= 0 && start - prevNl < 220) start = prevNl + 1;
-  const nextNl = norm.indexOf("\n", end);
-  if (nextNl >= 0 && nextNl - end < 220) end = nextNl;
-
-  const sliced = norm.slice(start, end);
-  const subCompact = compactLatexForPrompt(sliced, { stripPreamble: false, stripComments: true });
-  const baselineTokens = estimateTokens(norm.slice(0, 2200));
-  const actualTokens = estimateTokens(subCompact.compacted);
-
-  return {
-    snippet: subCompact.compacted,
-    savedTokens: Math.max(0, baselineTokens - actualTokens),
-  };
-}
-
-// --- Session Context Fingerprinting & Delta-Only Injection ---
-interface FileSnapshot {
-  hash: string;
-  compacted: string;
-  sentAt: number;
-}
-
+// --- Session Turn & Context Budget Ledger ---
 interface SessionLedger {
   sessionId: string;
   turnCount: number;
   totalPromptChars: number;
-  files: Map<string, FileSnapshot>;
   lastActiveAt: number;
 }
 
@@ -241,12 +192,35 @@ export function getOrCreateSessionLedger(sessionId: string): SessionLedger {
       sessionId: clean,
       turnCount: 0,
       totalPromptChars: 0,
-      files: new Map(),
       lastActiveAt: Date.now(),
     };
     sessionLedgers.set(clean, ledger);
   }
   return ledger;
+}
+
+export function seedSessionLedgerIfEmpty(sessionId: string, turnCount = 0, totalPromptChars = 0): void {
+  const clean = sessionId.replace(/^orca_session_id:/, "");
+  if (!clean || sessionLedgers.has(clean)) return;
+  if (turnCount <= 0 && totalPromptChars <= 0) return;
+  sessionLedgers.set(clean, {
+    sessionId: clean,
+    turnCount: Math.max(0, Math.floor(turnCount)),
+    totalPromptChars: Math.max(0, Math.floor(totalPromptChars)),
+    lastActiveAt: Date.now(),
+  });
+}
+
+export function getRawSessionLedgerCounts(sessionId: string): {
+  turnCount: number;
+  totalPromptChars: number;
+} {
+  const clean = sessionId.replace(/^orca_session_id:/, "");
+  const ledger = sessionLedgers.get(clean);
+  return {
+    turnCount: ledger?.turnCount ?? 0,
+    totalPromptChars: ledger?.totalPromptChars ?? 0,
+  };
 }
 
 export function clearSessionLedger(sessionId?: string): void {
@@ -286,105 +260,7 @@ export function getSessionLedgerSnapshot(sessionId: string): {
   return {
     turnCount: ledger.turnCount,
     estimatedContextTokens: Math.round(ledger.totalPromptChars * 0.31),
-    cachedFilesCount: reviewFileCount(clean) + ledger.files.size,
-  };
-}
-
-/**
- * Computes paragraph-level changed blocks when a file was edited between Round N and Round N+1.
- */
-function extractModifiedParagraphs(oldText: string, newText: string): string {
-  const oldParas = new Set(
-    oldText
-      .split(/\n\s*\n/)
-      .map((p) => p.trim())
-      .filter(Boolean),
-  );
-  const newParas = newText
-    .split(/\n\s*\n/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-
-  const changed = newParas.filter((p) => !oldParas.has(p));
-  if (!changed.length) return newText;
-  const joined = changed.join("\n\n");
-  // If < 62% of the file changed, send only the updated paragraphs; otherwise send full updated file
-  return joined.length < newText.length * 0.62 ? joined : newText;
-}
-
-/**
- * Prepares `.tex` documents for a target `sessionId`:
- * - Compacts LaTeX comments/preamble on all files.
- * - If `allowDelta` is true and `sessionId` ALREADY received an identical copy of `file`
- *   recently (within 8 turns), omits the redundant file body and emits a 1-line reference!
- * - If `file` changed slightly (e.g. agreed review items were written), sends only the changed paragraphs!
- */
-export function prepareTexDocsForSession(
-  sessionId: string | undefined,
-  rawDocs: Array<{ file: string; content: string }>,
-  allowDelta: boolean,
-): {
-  docsBlock: string;
-  savedByCompaction: number;
-  savedByDeltaDedup: number;
-  commitFingerprints: (finalSessionId: string) => void;
-} {
-  let savedByCompaction = 0;
-  let savedByDeltaDedup = 0;
-
-  const cleanSess = sessionId && sessionId !== "auto" ? sessionId.replace(/^orca_session_id:/, "") : "";
-  const ledger = cleanSess ? sessionLedgers.get(cleanSess) : undefined;
-
-  const staged = rawDocs.map((d) => {
-    const { compacted, savedTokens } = compactLatexForPrompt(d.content);
-    savedByCompaction += savedTokens;
-    return {
-      file: d.file,
-      compacted,
-      hash: sha1Hash(compacted),
-    };
-  });
-
-  const blocks: string[] = [];
-  for (const doc of staged) {
-    const prev = allowDelta && ledger && ledger.turnCount <= 12 ? ledger.files.get(doc.file) : undefined;
-    if (prev && prev.hash === doc.hash) {
-      const fullTok = estimateTokens(doc.compacted);
-      const stub = `=== FILE: ${doc.file} (未改动，请直接参考本会话上文已提供的该文件源码) ===`;
-      savedByDeltaDedup += Math.max(0, fullTok - estimateTokens(stub));
-      blocks.push(stub);
-    } else if (prev && prev.hash !== doc.hash) {
-      const deltaBody = extractModifiedParagraphs(prev.compacted, doc.compacted);
-      if (deltaBody.length < doc.compacted.length) {
-        const fullTok = estimateTokens(doc.compacted);
-        const deltaStub = `=== FILE: ${doc.file} (仅列出本轮最新修改后的段落，其余未改段落同本会话上文) ===\n${deltaBody}`;
-        savedByDeltaDedup += Math.max(0, fullTok - estimateTokens(deltaStub));
-        blocks.push(deltaStub);
-      } else {
-        blocks.push(`=== FILE: ${doc.file} (已更新全文) ===\n${doc.compacted}`);
-      }
-    } else {
-      blocks.push(`=== FILE: ${doc.file} ===\n${doc.compacted}`);
-    }
-  }
-
-  const commitFingerprints = (finalSessionId: string) => {
-    if (!finalSessionId) return;
-    const targetLedger = getOrCreateSessionLedger(finalSessionId);
-    for (const doc of staged) {
-      targetLedger.files.set(doc.file, {
-        hash: doc.hash,
-        compacted: doc.compacted,
-        sentAt: Date.now(),
-      });
-    }
-  };
-
-  return {
-    docsBlock: blocks.join("\n\n"),
-    savedByCompaction,
-    savedByDeltaDedup,
-    commitFingerprints,
+    cachedFilesCount: reviewFileCount(clean),
   };
 }
 

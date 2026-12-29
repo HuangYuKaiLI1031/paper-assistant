@@ -11,14 +11,16 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 
 let cachedSystemProxy: string | null | undefined;
+let cachedProxyAt = 0;
+let dispatcherProxyUrl: string | null = null;
 
 /**
  * Resolves standard environment proxy (`HTTPS_PROXY` / `HTTP_PROXY`) or, on Windows,
  * the user's configured OS system proxy (`HKCU\...\Internet Settings` `ProxyEnable` & `ProxyServer`)
- * so Node.js outbound academic API requests (OpenAlex, Crossref, arXiv) work seamlessly just like browsers.
+ * with a 60-second TTL so toggling VPN/Clash never requires restarting the workbench.
  */
 async function resolveSystemProxyUrl(): Promise<string | null> {
-  if (cachedSystemProxy !== undefined) return cachedSystemProxy;
+  if (cachedSystemProxy !== undefined && Date.now() - cachedProxyAt < 60_000) return cachedSystemProxy;
 
   const envProxy =
     process.env.HTTPS_PROXY ||
@@ -28,6 +30,7 @@ async function resolveSystemProxyUrl(): Promise<string | null> {
     "";
   if (envProxy.trim()) {
     cachedSystemProxy = envProxy.trim().startsWith("http") ? envProxy.trim() : `http://${envProxy.trim()}`;
+    cachedProxyAt = Date.now();
     return cachedSystemProxy;
   }
 
@@ -52,6 +55,7 @@ async function resolveSystemProxyUrl(): Promise<string | null> {
         const cleanHostPort = (httpsPart || raw.split(";")[0].replace(/^[a-z]+=/i, "")).trim();
         if (cleanHostPort) {
           cachedSystemProxy = cleanHostPort.startsWith("http") ? cleanHostPort : `http://${cleanHostPort}`;
+          cachedProxyAt = Date.now();
           return cachedSystemProxy;
         }
       }
@@ -61,6 +65,7 @@ async function resolveSystemProxyUrl(): Promise<string | null> {
   }
 
   cachedSystemProxy = null;
+  cachedProxyAt = Date.now();
   return null;
 }
 
@@ -107,7 +112,10 @@ async function receive(
   if (url.hostname === "api.openalex.org" && key) url.searchParams.set("api_key", key);
   signal?.throwIfAborted();
   const proxy = useProxy(url) ? await resolveSystemProxyUrl() : null;
-  if (proxy && !dispatcher) dispatcher = new ProxyAgent(proxy);
+  if (proxy && (!dispatcher || dispatcherProxyUrl !== proxy)) {
+    dispatcher = new ProxyAgent(proxy);
+    dispatcherProxyUrl = proxy;
+  }
   const timeout = AbortSignal.timeout(Math.max(1, seconds * 1000));
   const guard = signal ? AbortSignal.any([timeout, signal]) : timeout;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -116,7 +124,10 @@ async function receive(
       const res = await fetch(url, {
         dispatcher: proxy ? dispatcher : undefined,
         signal: guard,
-        headers: { "user-agent": "PaperAssistant/0.2" },
+        headers: {
+          "user-agent":
+            "PaperAssistant/0.2 (https://github.com/HuangYuKaiLI1031/paper-assistant; mailto:paper-assistant@users.noreply.github.com)",
+        },
       });
       if (!res.ok) {
         await res.body?.cancel();
@@ -207,16 +218,18 @@ export async function httpDownloadPdfFile(
     await closed;
     const size = statSync(part).size;
     if (size < 1024) return false;
-    const start = Buffer.alloc(16),
-      tail = Buffer.alloc(1024);
+    const startLen = Math.min(size, 1024);
+    const tailLen = Math.min(size, 2048);
+    const start = Buffer.alloc(startLen),
+      tail = Buffer.alloc(tailLen);
     const fd = openSync(part, "r");
     try {
-      readSync(fd, start, 0, 16, 0);
-      readSync(fd, tail, 0, 1024, size - 1024);
+      readSync(fd, start, 0, startLen, 0);
+      readSync(fd, tail, 0, tailLen, size - tailLen);
     } finally {
       closeSync(fd);
     }
-    if (!start.toString("latin1").startsWith("%PDF-") || !tail.includes("%%EOF")) return false;
+    if (!start.toString("latin1").includes("%PDF-") || !tail.includes("%%EOF")) return false;
     await validatePdf(part, signal);
     signal?.throwIfAborted();
     publishNewFile(part, dest);

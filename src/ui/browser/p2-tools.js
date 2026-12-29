@@ -224,6 +224,7 @@ if ($("p2ZoteroImportBtn")) {
 // === C02: Zero-Macro XLSX Workbook Importer & Analysis ===
 async function runP2WorkbookInspect(offset = 0) {
   const rel = $("p2WbFileInput").value.trim();
+  const scope = $("p2WbScopeSelect") ? $("p2WbScopeSelect").value : "paper";
   if (!rel) {
     showToast("请输入项目内的 .xlsx 或 .xlsm 文件路径", "warn");
     return;
@@ -233,6 +234,7 @@ async function runP2WorkbookInspect(offset = 0) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        scope,
         fileRelPath: rel,
         sheetName: $("p2WbSheetSelect").value || undefined,
         headerRow: Number($("p2WbHeaderRowInput").value) || 1,
@@ -323,12 +325,14 @@ if ($("p2WbInspectBtn")) $("p2WbInspectBtn").onclick = () => void runP2WorkbookI
 if ($("p2WbAnalyzeBtn")) {
   $("p2WbAnalyzeBtn").onclick = async () => {
     const rel = $("p2WbFileInput").value.trim();
+    const scope = $("p2WbScopeSelect") ? $("p2WbScopeSelect").value : "paper";
     if (!rel) return;
     try {
       const res = await fetch("/api/p2/workbook/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          scope,
           fileRelPath: rel,
           sheetName: $("p2WbSheetSelect").value || undefined,
           headerRow: Number($("p2WbHeaderRowInput").value) || 1,
@@ -349,65 +353,212 @@ if ($("p2WbAnalyzeBtn")) {
   };
 }
 
+async function exportP2WorkbookToDataPoolCsv(forceOverwrite = false) {
+  const rel = $("p2WbFileInput").value.trim();
+  const scope = $("p2WbScopeSelect") ? $("p2WbScopeSelect").value : "paper";
+  if (!rel) {
+    showToast("请先输入并解析 .xlsx 或 .xlsm 工作簿", "warn");
+    return;
+  }
+  try {
+    const res = await fetch("/api/p2/workbook/export-csv", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        scope,
+        fileRelPath: rel,
+        sheetName: $("p2WbSheetSelect").value || undefined,
+        headerRow: Number($("p2WbHeaderRowInput").value) || 1,
+        steps: [{ kind: "exclude_hidden_rows" }],
+        overwrite: forceOverwrite,
+      }),
+    });
+    const data = await res.json();
+    if (res.status === 409 && !forceOverwrite && String(data.error || "").includes("同名")) {
+      const ok = await reviewDialog({
+        title: "确认覆盖数据池 CSV",
+        note: data.error + "\n确认后将先把旧版 CSV 备份至备份中心，再写入最新工作表数据。",
+        panes: [],
+        accept: "备份旧版并覆盖导出",
+        cancel: "取消",
+      });
+      if (ok) return await exportP2WorkbookToDataPoolCsv(true);
+      return;
+    }
+    if (!res.ok || !data.ok) throw Error(data.error || "导出 CSV 失败");
+    await loadInfo(false);
+    await $("openToolsBtn").onclick();
+    switchToolsTab("table");
+    const targetVal = "paper:" + data.csvRelPath;
+    if ($("toolTabularFileSelect")) $("toolTabularFileSelect").value = targetVal;
+    if ($("toolPlotFileSelect")) $("toolPlotFileSelect").value = targetVal;
+    showToast(
+      "已导出 " + data.rowCount + " 行至论文数据池 " + data.csvRelPath + " 并载入三线表/制图选择器",
+      "ok",
+      3400,
+    );
+  } catch (err) {
+    showToast(String(err.message || err), "err", 4200);
+  }
+}
+if ($("p2WbExportCsvBtn")) $("p2WbExportCsvBtn").onclick = () => void exportP2WorkbookToDataPoolCsv(false);
+
 // === C03: Data / Plot Script Lineage ===
 async function refreshP2ScriptsOverview() {
   try {
+    if ($("p2ScriptScopeSelect") && $("p2ScriptWorkDirSelect")) {
+      const hasCode = Boolean(state.workspace && state.workspace.codeDir);
+      for (const sel of [$("p2ScriptScopeSelect"), $("p2ScriptWorkDirSelect")]) {
+        const codeOpt = sel.querySelector('option[value="code"]');
+        if (codeOpt) codeOpt.disabled = !hasCode;
+        if (!hasCode && sel.value === "code") sel.value = "paper";
+      }
+    }
     const res = await fetch("/api/p2/scripts/overview");
     const data = await res.json();
     if (!res.ok || !data.ok) return;
-    const discHtml = (data.discovered || []).length
-      ? (data.discovered || [])
+    const discovered = data.discovered || [];
+    const stalenessMap = data.staleness || {};
+    const discHtml = discovered.length
+      ? discovered
           .map(
-            (d) =>
+            (d, idx) =>
               '<div class="sub-rule-card"><div class="sub-rule-top"><strong>[' +
+              escapeHtml(d.scope === "code" ? "代码库" : "论文库") +
+              " · " +
               escapeHtml(d.runtime) +
               "] " +
               escapeHtml(d.relPath) +
-              '</strong><span class="sub-status-pill ' +
+              '</strong><div style="display:flex;gap:5px;align-items:center;">' +
+              '<span class="sub-status-pill ' +
               (d.hasExternalPathCue ? "sub-badge-warn" : "sub-badge-info") +
               '">' +
               (d.hasExternalPathCue ? "含外部路径/删除提示" : "已发现·未自动执行") +
-              "</span></div></div>",
+              "</span>" +
+              '<button type="button" class="mini-btn ghost" data-p2-fill-disc="' +
+              idx +
+              '">填入关联表单</button></div></div>' +
+              (d.detectedReadPaths?.length || d.detectedWritePaths?.length
+                ? '<div class="sub-rule-basis">' +
+                  (d.detectedReadPaths?.length
+                    ? "静态读取: " + escapeHtml(d.detectedReadPaths.join(", ")) + " "
+                    : "") +
+                  (d.detectedWritePaths?.length
+                    ? "· 静态写入: " + escapeHtml(d.detectedWritePaths.join(", "))
+                    : "") +
+                  "</div>"
+                : "") +
+              "</div>",
           )
           .join("")
       : '<div class="empty-hint">未发现 .py / .R / .qmd / .ipynb 脚本。</div>';
     const linksHtml = (data.store?.links || [])
-      .map(
-        (l) =>
+      .map((l) => {
+        const st = stalenessMap[l.linkId];
+        return (
           '<div class="sub-rule-card">' +
           '<div class="sub-rule-top"><strong>' +
           escapeHtml(l.label) +
-          " (" +
+          " ([" +
+          (l.scriptScope === "code" ? "代码库" : "论文库") +
+          "] " +
           escapeHtml(l.scriptRelPath) +
-          ')</strong><button type="button" class="mini-btn" data-p2-run-script="' +
+          ")" +
+          (st?.isStale
+            ? ' <span class="sub-status-pill sub-badge-warn" title="' +
+              escapeHtml((st.reasons || []).join("；")) +
+              '">源码或输入已更新</span>'
+            : "") +
+          '</strong><div style="display:flex;gap:5px;">' +
+          '<button type="button" class="mini-btn" data-p2-run-script="' +
           escapeHtml(l.linkId) +
-          '">预览范围并运行复现</button></div>' +
-          '<div class="sub-rule-basis">种子：' +
+          '">预览范围并运行复现</button>' +
+          '<button type="button" class="mini-btn ghost" data-p2-del-script="' +
+          escapeHtml(l.linkId) +
+          '">解除</button></div></div>' +
+          '<div class="sub-rule-basis">运行目录：' +
+          (l.workingDirScope === "code" ? "代码库" : "论文库") +
+          " · 种子：" +
           escapeHtml(l.randomSeed || "未设") +
           " · 产物：" +
           escapeHtml((l.outputFiles || []).join(", ") || "无") +
+          (l.linkedLabels?.length ? " · 图表标签：" + escapeHtml(l.linkedLabels.join(", ")) : "") +
           "</div>" +
           (l.lastRun
             ? '<div class="sub-rule-rem">上次运行退出码 ' +
               l.lastRun.exitCode +
               " (" +
               escapeHtml(l.lastRun.runtimeVersion) +
-              ") · " +
+              ")" +
+              (l.lastRun.backupId ? " · 已自动备份被覆盖产物" : "") +
+              " · " +
               escapeHtml(
                 (l.lastRun.comparisons || []).map((c) => c.relPath + ": " + c.explanation).join("；"),
               ) +
               "</div>"
             : "") +
-          "</div>",
-      )
+          "</div>"
+        );
+      })
       .join("");
     $("p2ScriptsListBox").innerHTML =
       '<div style="font-size:12px;font-weight:700;margin-bottom:4px;">已关联的脚本 (' +
       (data.store?.links?.length || 0) +
       ")</div>" +
-      (linksHtml || '<div class="empty-hint">暂无已关联脚本。</div>') +
+      (linksHtml ||
+        '<div class="empty-hint">暂无已关联脚本。可点击下方扫描列表中的「填入关联表单」快速绑定。</div>') +
       '<div style="font-size:12px;font-weight:700;margin:8px 0 4px;">已扫描到的项目脚本（仅发现，绝不自动执行）</div>' +
       discHtml;
+
+    $("p2ScriptsListBox")
+      .querySelectorAll("[data-p2-fill-disc]")
+      .forEach((btn) => {
+        btn.onclick = () => {
+          const d = discovered[Number(btn.dataset.p2FillDisc)];
+          if (!d) return;
+          if ($("p2ScriptScopeSelect")) $("p2ScriptScopeSelect").value = d.scope;
+          if ($("p2ScriptWorkDirSelect")) $("p2ScriptWorkDirSelect").value = d.scope;
+          $("p2ScriptPathInput").value = d.relPath;
+          if (!$("p2ScriptLabelInput").value.trim()) {
+            $("p2ScriptLabelInput").value = d.relPath.split("/").pop() || "数据脚本";
+          }
+          if (d.detectedSeeds?.length && !$("p2ScriptSeedInput").value.trim()) {
+            $("p2ScriptSeedInput").value = d.detectedSeeds[0];
+          }
+          if (d.detectedReadPaths?.length && !$("p2ScriptInputsInput").value.trim()) {
+            $("p2ScriptInputsInput").value = d.detectedReadPaths
+              .filter((p) => !p.includes("..") && !p.startsWith("/"))
+              .join(", ");
+          }
+          if (d.detectedWritePaths?.length && !$("p2ScriptOutputsInput").value.trim()) {
+            $("p2ScriptOutputsInput").value = d.detectedWritePaths
+              .filter((p) => !p.includes("..") && !p.startsWith("/"))
+              .join(", ");
+          }
+          showToast("已将脚本信息填入上方表单，核对产物路径后点击「关联脚本」即可", "info", 2200);
+        };
+      });
+
+    $("p2ScriptsListBox")
+      .querySelectorAll("[data-p2-del-script]")
+      .forEach((btn) => {
+        btn.onclick = async () => {
+          const deleteLinkId = btn.dataset.p2DelScript;
+          try {
+            const dRes = await fetch("/api/p2/scripts/save", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ deleteLinkId }),
+            });
+            const dData = await dRes.json();
+            if (!dRes.ok || !dData.ok) throw Error(dData.error || "解除关联失败");
+            await refreshP2ScriptsOverview();
+            showToast("已解除该脚本关联（原脚本文件未删除）", "ok", 2000);
+          } catch (err) {
+            showToast(String(err.message || err), "err", 3600);
+          }
+        };
+      });
 
     $("p2ScriptsListBox")
       .querySelectorAll("[data-p2-run-script]")
@@ -466,12 +617,22 @@ async function refreshP2ScriptsOverview() {
 if ($("p2ScriptBindBtn")) {
   $("p2ScriptBindBtn").onclick = async () => {
     try {
+      const scriptScope = $("p2ScriptScopeSelect") ? $("p2ScriptScopeSelect").value : "paper";
+      const workingDirScope = $("p2ScriptWorkDirSelect") ? $("p2ScriptWorkDirSelect").value : scriptScope;
+      const linkedLabels = $("p2ScriptLabelsInput")
+        ? $("p2ScriptLabelsInput")
+            .value.split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
       const res = await fetch("/api/p2/scripts/save", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           label: $("p2ScriptLabelInput").value.trim() || "数据脚本",
           scriptRelPath: $("p2ScriptPathInput").value.trim(),
+          scriptScope,
+          workingDirScope,
           inputFiles: $("p2ScriptInputsInput")
             .value.split(",")
             .map((s) => s.trim())
@@ -480,6 +641,7 @@ if ($("p2ScriptBindBtn")) {
             .value.split(",")
             .map((s) => s.trim())
             .filter(Boolean),
+          linkedLabels,
           randomSeed: $("p2ScriptSeedInput").value.trim(),
         }),
       });
@@ -641,10 +803,11 @@ async function refreshP2CollabOverview() {
       " 处 · 版本冲突 " +
       ov.summary.conflictCount +
       " 处）";
-    $("p2CollabCommentsBox").innerHTML = (ov.comments || []).length
-      ? ov.comments
+    const comments = ov.comments || [];
+    $("p2CollabCommentsBox").innerHTML = comments.length
+      ? comments
           .map(
-            (c) =>
+            (c, idx) =>
               '<div class="sub-rule-card">' +
               '<div class="sub-rule-top"><strong>' +
               escapeHtml(c.reviewerName) +
@@ -652,11 +815,18 @@ async function refreshP2CollabOverview() {
               escapeHtml(c.anchorId) +
               " (" +
               escapeHtml(c.texFile) +
-              ')</strong><span class="sub-status-pill ' +
+              ')</strong><div style="display:flex;gap:5px;align-items:center;">' +
+              '<span class="sub-status-pill ' +
               (c.conflictStatus === "clean" ? "sub-badge-ok" : "sub-badge-warn") +
               '">' +
               (c.conflictStatus === "clean" ? "版本一致" : "稿件已变·冲突保留锚点") +
-              "</span></div>" +
+              "</span>" +
+              '<button type="button" class="mini-btn ghost" data-collab-jump="' +
+              idx +
+              '">定位源稿 ↗</button>' +
+              '<button type="button" class="mini-btn primary" data-collab-stash="' +
+              idx +
+              '">加入修改篮</button></div></div>' +
               '<div class="sub-rule-basis">意见：' +
               escapeHtml(c.commentText) +
               "</div>" +
@@ -672,6 +842,50 @@ async function refreshP2CollabOverview() {
           )
           .join("")
       : '<div class="empty-hint">尚未导入导师或合作者评阅意见。</div>';
+
+    $("p2CollabCommentsBox")
+      .querySelectorAll("[data-collab-jump]")
+      .forEach((btn) => {
+        btn.onclick = () => {
+          const c = comments[Number(btn.dataset.collabJump)];
+          if (!c) return;
+          $("academicToolsModal").classList.remove("open");
+          void jumpToTexSnippet(c.texFile, c.originalLatex || "", Number(c.boundLine) || 0);
+        };
+      });
+
+    $("p2CollabCommentsBox")
+      .querySelectorAll("[data-collab-stash]")
+      .forEach((btn) => {
+        btn.onclick = () => {
+          const c = comments[Number(btn.dataset.collabStash)];
+          if (!c || !c.originalLatex) return;
+          if (stagedAnnotations.length >= 200) {
+            showToast("修改篮已达 200 条上限，请先处理现有意见", "warn");
+            return;
+          }
+          stagedAnnotations.push({
+            id: "ann-col-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6),
+            createdAt: Date.now(),
+            selectedText: c.originalLatex,
+            context: c.originalLatex,
+            pdfFile: "",
+            page: 0,
+            rects: [],
+            pageRects: [],
+            activeTex: c.texFile,
+            authorNote: "[" + c.reviewerName + "] " + c.commentText,
+          });
+          renderBatchAnnotationBasket();
+          renderFullReviewList();
+          scheduleSnapshotSave();
+          showToast(
+            "已将 " + c.reviewerName + " 的评阅意见加入底部黄标修改篮（可统一生成 AI 改写方案）",
+            "ok",
+            2600,
+          );
+        };
+      });
   } catch {}
 }
 

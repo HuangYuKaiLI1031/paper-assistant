@@ -99,17 +99,17 @@ export function validatedScope(
 
 // Extract actual prose around section headings and captions rather than just
 // the first page's author list. Do not infer full-text features from an abstract.
-function writingPassages(raw: string, abstract: string) {
+export function writingPassages(raw: string, abstract: string) {
   const text = raw.normalize("NFKC").replace(/\r\n?/g, "\n");
   const chunks: string[] = [];
   const sections = [
-    /^(?:introduction|background|引言|绪论|研究背景)$/i,
-    /^(?:materials and methods|methods?|methodology|experimental (?:setup|procedures)|材料与方法|研究方法|方法)$/i,
-    /^(?:results(?: and discussion)?|findings|experiments?(?:al results)?|结果(?:与讨论)?|实验结果)$/i,
-    /^(?:discussion(?: and conclusions?)?|conclusions?|limitations|讨论|结论|局限性)$/i,
+    /^(?:introduction|background(?: and motivation)?|引言|绪论|研究背景)$/i,
+    /^(?:materials and methods|methods?|methodology|methodological overview|proposed (?:method|framework|approach|model|architecture)|experimental (?:setup|procedures|design)|材料与方法|研究方法|方法(?:设计)?|模型与方法)$/i,
+    /^(?:results(?: and discussion)?|findings|experiments?(?: and results)?|experimental (?:results|evaluation)|empirical evaluation|evaluation|ablation(?: study)?|结果(?:与讨论)?|实验(?:结果|与分析)?)$/i,
+    /^(?:discussion(?: and conclusions?)?|conclusions?(?: and future work)?|limitations(?: and future work)?|讨论|结论(?:与展望)?|局限性)$/i,
   ];
   const starts = sections.map(() => -1);
-  for (const line of text.matchAll(/^[^\n]{1,80}$/gm)) {
+  for (const line of text.matchAll(/^[^\n]{1,88}$/gm)) {
     const label = line[0]
       .trim()
       .replace(/^(?:(?:\d+(?:\.\d+)*[.)]?\s*|[ivx]+[.)]?\s+)|第[一二三四五六七八九十\d]+[章节]\s*)/i, "");
@@ -130,10 +130,17 @@ function writingPassages(raw: string, abstract: string) {
       }
     }
   }
-  const caption = text.search(/^(?:fig(?:ure)?\.?|table|图|表)[ \t]*\d+[\s.:|]/im);
-  for (const pos of [...starts, caption]) {
+  const captions: number[] = [];
+  for (const cm of text.matchAll(
+    /^(?:fig(?:ure)?\.?|table|图|表)[ \t]*(?:S?\d+|[IVX]+)(?:[.:|][ \t]*\S|[ \t]+(?!shows?\b|illustrates?\b|depicts?\b|demonstrates?\b|compares?\b|presents?\b|plots?\b|summarizes?\b|lists?\b|reports?\b|is\b|are\b|was\b|were\b)[A-Z\u4e00-\u9fff])/gim,
+  )) {
+    captions.push(cm.index);
+    if (captions.length >= 2) break;
+  }
+  const anchors = [...starts.filter((p) => p >= 0), ...captions].sort((a, b) => a - b);
+  for (const pos of [...starts, ...captions]) {
     if (pos < 0) continue;
-    const next = Math.min(...starts.filter((p) => p > pos), text.length);
+    const next = Math.min(...anchors.filter((p) => p > pos + 40), text.length);
     chunks.push(excerpt(text.slice(pos, next), 410));
   }
   if (!chunks.length) chunks.push(excerpt(text.slice(text.length > 1500 ? 700 : 0), 1100));

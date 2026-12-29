@@ -14,6 +14,7 @@ import {
   initPaperGitRepo,
   planGitCommit,
   restorePaperFromGitRevision,
+  unstagePaperGitChanges,
 } from "../gitVersion.js";
 import { loadPaperProjectConfig } from "../configManager.js";
 import { taskScheduler } from "../scheduler.js";
@@ -69,11 +70,18 @@ export async function compilationRoute({ req, res, url, active }: RouteContext) 
     if (url.pathname.endsWith("/init")) throw new AppError(409, "当前论文已经纳入 Git");
     const result = await commitPaperVersion({
       paperDir: active.paperDir,
+      codeDir: active.codeDir,
       message: String(body.message ?? ""),
       tag: body.tag ? String(body.tag).trim() : undefined,
       files: plan.paths,
     });
     return sendJson(res, 200, { ok: true, ...result });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/git/unstage") {
+    await readRequestBody(req);
+    const resUnstage = await unstagePaperGitChanges(active.paperDir);
+    return sendJson(res, 200, resUnstage);
   }
 
   if (req.method === "POST" && url.pathname === "/api/git/text-diff") {
@@ -104,6 +112,7 @@ export async function compilationRoute({ req, res, url, active }: RouteContext) 
       paperDir: active.paperDir,
       revision,
       filePath,
+      includeAssets: body.includeAssets === true,
       preview: body.preview === true,
       planVersion: body.planVersion ? String(body.planVersion) : undefined,
     });

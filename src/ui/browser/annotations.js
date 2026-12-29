@@ -535,6 +535,9 @@ function annotationBusy(busy) {
     if ($(id)) $(id).disabled = busy;
   for (const id of ["lbSubmitChatAgentBtn", "lbSubmitIllustratorBtn", "lbSaveMode"])
     $(id).disabled = busy || !lbState.context?.sourceVersion;
+  if ($("lbSendToAgentChatBtn")) {
+    $("lbSendToAgentChatBtn").disabled = busy || lbState.scope !== "paper";
+  }
 }
 
 function renderLightboxFigureBinding(ctx) {
@@ -646,21 +649,26 @@ async function openFigureLightbox(relPath, scope = "paper") {
   renderLightboxAnnotList();
   $("figLightboxModal").classList.add("open");
   try {
-    if (scope !== "paper") throw Error("请将图稿放入论文目录后再圈选修改");
+    if (scope !== "paper") throw Error("关联代码目录中的图稿可全屏查看；如需圈选改图请先点同步入论文目录");
     const res = await fetch("/api/figure/context?path=" + encodeURIComponent(relPath));
     const data = await res.json();
     if (generation !== lbState.generation) return;
     if (!res.ok || !data.ok) throw Error(data.error || "无法核对图稿");
-    if (!data.sourceVersion)
-      throw Error("未找到矢量源文件。请在图片所在目录放入同名的 AI、SVG、EPS 或矢量 PDF。");
     if (!data.imageVersion) throw Error("插图文件已移动，请重新选择");
     await imgEl.decode();
     if (generation !== lbState.generation) return;
     lbState.context = data;
     renderLightboxFigureBinding(data.context);
     updateSaveMode();
-    annotationStatus("源稿 · " + data.context.masterVectorPath);
     annotationBusy(lbState.submitting);
+    if (!data.sourceVersion) {
+      annotationStatus(
+        "未找到同名 AI/SVG/EPS/矢量 PDF 源稿（可直接点下方「发给 Agent 改绘图脚本」或放入矢量源稿后重载）",
+        true,
+      );
+      return;
+    }
+    annotationStatus("源稿 · " + data.context.masterVectorPath);
   } catch (err) {
     if (generation === lbState.generation)
       annotationStatus(
@@ -951,3 +959,56 @@ async function submitFigureVisualAnnotations(review) {
 
 $("lbSubmitIllustratorBtn").onclick = () => submitFigureVisualAnnotations(false);
 $("lbSubmitChatAgentBtn").onclick = () => submitFigureVisualAnnotations(true);
+
+if ($("lbSendToAgentChatBtn")) {
+  $("lbSendToAgentChatBtn").onclick = async () => {
+    if (lbState.submitting || lbState.scope !== "paper" || !lbState.figurePath) return;
+    const annotations = getAnnsForFigure(lbState.figurePath);
+    const globalNote = $("lbGlobalNoteInput").value.trim();
+    if (!globalNote && !annotations.some((a) => a.note?.trim())) {
+      showToast("请在圈选区域或整体要求中写明修改意见", "warn", 3200);
+      $("lbGlobalNoteInput").focus();
+      return;
+    }
+    let selectedBindingId;
+    if (lbState.context?.context?.ambiguousBinding) {
+      selectedBindingId = $("lbBindingSelect")?.value || "";
+      if (!selectedBindingId) {
+        showToast("请先选择该图对应的分图与图注候选", "warn", 3600);
+        $("lbBindingSelect")?.focus();
+        return;
+      }
+    }
+    annotationBusy(true);
+    annotationStatus("正在整理圈选坐标、图注与关联代码工程并发送给对话 Agent…");
+    try {
+      const res = await fetch("/api/figure/apply-annotations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          figurePath: lbState.figurePath,
+          mode: "chat",
+          ...(selectedBindingId ? { selectedBindingId } : {}),
+          annotations,
+          globalNote: globalNote || undefined,
+          sessionId: aiState.activeSessionId || undefined,
+          agent: aiState.selectedAgent !== "all" ? aiState.selectedAgent : undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw Error(data.error || "发送给对话 Agent 失败");
+      $("figLightboxModal").classList.remove("open");
+      switchAiSubTab("chat");
+      if (!layout.showAi) toggleAiPane(true);
+      if (data.sessionId) {
+        aiState.activeSessionId = data.sessionId;
+      }
+      await loadAgentsAndSessions(true);
+      showToast("已将图稿圈选位置、图注与代码库路径发送至对话 Agent", "ok", 3200);
+    } catch (err) {
+      annotationStatus(err.message || String(err), true);
+    } finally {
+      annotationBusy(false);
+    }
+  };
+}

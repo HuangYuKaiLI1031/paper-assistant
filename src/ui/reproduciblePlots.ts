@@ -19,6 +19,7 @@ import {
 } from "./dataDictionary.js";
 import {
   loadDataBindings,
+  saveDataBindings,
   upsertTrackedFigureBinding,
   type BoundDatasetSource,
   type TrackedFigureBinding,
@@ -2215,5 +2216,53 @@ export function listSavedReproduciblePlots(paperDir: string, codeDir?: string) {
 }
 
 export async function undoReproduciblePlotWrite(paperDir: string, backupId: string) {
-  return undoBatchChanges(paperDir, backupId);
+  const restored = await undoBatchChanges(paperDir, backupId);
+  try {
+    const specFiles = restored.restoredFiles.filter((f) => /\.plot\.json$/i.test(f));
+    if (specFiles.length) {
+      for (const specRelPath of specFiles) {
+        const specAbs = resolveUnder(paperDir, specRelPath);
+        if (!existsSync(specAbs) || !statSync(specAbs).isFile()) {
+          const store = loadDataBindings(paperDir);
+          const nextFigs = store.figures.filter((f) => f.specRelPath !== specRelPath);
+          if (nextFigs.length !== store.figures.length) {
+            store.figures = nextFigs;
+            saveDataBindings(paperDir, store);
+          }
+          continue;
+        }
+        const spec = JSON.parse(readFileSync(specAbs, "utf8")) as ReproduciblePlotSpec;
+        if (spec?.source?.fileRelPath) {
+          const pdfRelPath = `${spec.subDir}/${spec.figureBaseName}.pdf`;
+          const svgRelPath = `${spec.subDir}/${spec.figureBaseName}.svg`;
+          const pdfAbs = resolveUnder(paperDir, pdfRelPath);
+          const outputVersion =
+            existsSync(pdfAbs) && statSync(pdfAbs).isFile() ? (fileVersion(pdfAbs) ?? "") : "";
+          const plottedColumns = [
+            spec.xCol,
+            spec.yCol,
+            ...(spec.groupCol ? [spec.groupCol] : []),
+            ...(spec.pairCol ? [spec.pairCol] : []),
+            ...(spec.errCol ? [spec.errCol] : []),
+            ...(spec.lowCol ? [spec.lowCol] : []),
+            ...(spec.highCol ? [spec.highCol] : []),
+          ].filter(Boolean);
+          upsertTrackedFigureBinding(paperDir, {
+            label: spec.label,
+            figureRelPath: svgRelPath,
+            pdfRelPath,
+            specRelPath,
+            source: spec.source,
+            plotType: spec.plotType,
+            plottedColumns: [...new Set(plottedColumns)],
+            caption: spec.caption,
+            outputVersion,
+          });
+        }
+      }
+    }
+  } catch {
+    // Non-fatal metadata sync after undo
+  }
+  return restored;
 }

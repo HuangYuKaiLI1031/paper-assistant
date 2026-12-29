@@ -20,6 +20,7 @@ import {
 } from "../proofAndArchive.js";
 import {
   discoverResearchScripts,
+  evaluateScriptLineageStaleness,
   executeLinkedScriptAndCompare,
   loadScriptLineageStore,
   previewScriptExecutionScope,
@@ -34,6 +35,7 @@ import {
 } from "../studyChecklists.js";
 import { compareSubmissionVenues, listComparableVenues } from "../venueComparison.js";
 import {
+  exportWorkbookSheetToCsv,
   inspectXlsxWorkbook,
   loadWorkbookAnalysisLog,
   runWorkbookAnalysisPipeline,
@@ -115,6 +117,8 @@ export async function p2Route({ req, res, url, active, signal }: RouteContext) {
     const body = await readRequestBody(req);
     const report = inspectXlsxWorkbook({
       paperDir: active.paperDir,
+      codeDir: active.codeDir,
+      scope: body.scope === "code" ? "code" : "paper",
       fileRelPath: String(body.fileRelPath ?? ""),
       sheetName: typeof body.sheetName === "string" && body.sheetName ? body.sheetName : undefined,
       headerRow: typeof body.headerRow === "number" ? body.headerRow : undefined,
@@ -130,6 +134,8 @@ export async function p2Route({ req, res, url, active, signal }: RouteContext) {
     const body = await readRequestBody(req);
     const result = runWorkbookAnalysisPipeline({
       paperDir: active.paperDir,
+      codeDir: active.codeDir,
+      scope: body.scope === "code" ? "code" : "paper",
       fileRelPath: String(body.fileRelPath ?? ""),
       sheetName: typeof body.sheetName === "string" && body.sheetName ? body.sheetName : undefined,
       headerRow: typeof body.headerRow === "number" ? body.headerRow : undefined,
@@ -142,6 +148,27 @@ export async function p2Route({ req, res, url, active, signal }: RouteContext) {
     return;
   }
 
+  if (req.method === "POST" && url.pathname === "/api/p2/workbook/export-csv") {
+    const body = await readRequestBody(req);
+    const exported = exportWorkbookSheetToCsv({
+      paperDir: active.paperDir,
+      codeDir: active.codeDir,
+      scope: body.scope === "code" ? "code" : "paper",
+      fileRelPath: String(body.fileRelPath ?? ""),
+      sheetName: typeof body.sheetName === "string" && body.sheetName ? body.sheetName : undefined,
+      headerRow: typeof body.headerRow === "number" ? body.headerRow : undefined,
+      columnTypeOverrides: (body.columnTypeOverrides as Record<string, WorkbookColumnType>) || undefined,
+      steps: Array.isArray(body.steps) ? (body.steps as WorkbookTransformStep[]) : undefined,
+      targetCsvRelPath:
+        typeof body.targetCsvRelPath === "string" && body.targetCsvRelPath
+          ? body.targetCsvRelPath
+          : undefined,
+      overwrite: body.overwrite === true,
+    });
+    sendJson(res, 200, exported);
+    return;
+  }
+
   if (req.method === "GET" && url.pathname === "/api/p2/workbook/log") {
     sendJson(res, 200, { ok: true, ...loadWorkbookAnalysisLog(active.paperDir) });
     return;
@@ -151,7 +178,8 @@ export async function p2Route({ req, res, url, active, signal }: RouteContext) {
   if (req.method === "GET" && url.pathname === "/api/p2/scripts/overview") {
     const discovered = discoverResearchScripts(active.paperDir, active.codeDir);
     const store = loadScriptLineageStore(active.paperDir);
-    sendJson(res, 200, { ok: true, discovered, store });
+    const staleness = evaluateScriptLineageStaleness(active.paperDir, active.codeDir);
+    sendJson(res, 200, { ok: true, discovered, store, staleness });
     return;
   }
 

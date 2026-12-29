@@ -146,8 +146,11 @@ export function upsertWorkspace(
   if (input.id) {
     const existing = data.workspaces.find((w) => w.id === input.id);
     if (existing) {
-      if (existing.paperDir !== normalizedPaperDir || (existing.codeDir ?? "") !== normalizedCodeDir) {
-        // Old tasks, snapshots and agent pools must not become visible under a new folder.
+      const paperChanged = existing.paperDir !== normalizedPaperDir;
+      const codeChanged = (existing.codeDir ?? "") !== normalizedCodeDir;
+      const oldBinding = !paperChanged && codeChanged ? bindingFor(existing) : null;
+      if (paperChanged) {
+        // Old tasks, snapshots and agent pools must not become visible under a new paper folder.
         existing.id = makeId();
         existing.boundSessionIds = [];
         existing.mainTex = undefined;
@@ -158,6 +161,9 @@ export function upsertWorkspace(
       existing.mainTex = input.mainTex?.trim() || existing.mainTex;
       data.activeId = existing.id;
       saveStore(data);
+      if (oldBinding) {
+        migrateSnapshotCodeBinding(existing.id, oldBinding, bindingFor(existing));
+      }
       return { data, workspace: existing };
     }
   }
@@ -262,4 +268,28 @@ export function saveWorkspaceSnapshot(
     writeJson(SNAPSHOTS_FILE, all);
     return validated.data;
   });
+}
+
+function migrateSnapshotCodeBinding(workspaceId: string, oldBinding: string, newBinding: string): void {
+  if (!existsSync(SNAPSHOTS_FILE) || oldBinding === newBinding) return;
+  try {
+    withFileLocks([SNAPSHOTS_FILE], () => {
+      const all = loadAllSnapshots();
+      const prev = all[workspaceId];
+      if (!prev || prev.binding !== oldBinding) return;
+      const next = {
+        ...prev,
+        ...(prev.activeScope === "code" ? { activeFile: undefined, activeScope: "paper" as const } : {}),
+        binding: newBinding,
+        updatedAt: Date.now(),
+      };
+      const validated = snapshotFields.safeParse({ ...next, version: 1 });
+      if (validated.success) {
+        all[workspaceId] = validated.data;
+        writeJson(SNAPSHOTS_FILE, all);
+      }
+    });
+  } catch {
+    // Best-effort snapshot migration when linking/updating codeDir
+  }
 }

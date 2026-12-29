@@ -178,6 +178,7 @@ $("uploadFileBtn").onclick = () => {
   $("uploadScope").disabled = !(state.workspace && state.workspace.codeDir);
   if (!state.workspace || !state.workspace.codeDir) $("uploadScope").value = "paper";
   $("uploadInput").value = "";
+  if ($("uploadOverwriteCheck")) $("uploadOverwriteCheck").checked = false;
   $("uploadModal").classList.add("open");
 };
 $("uploadCancelBtn").onclick = () => $("uploadModal").classList.remove("open");
@@ -187,16 +188,25 @@ $("uploadSubmitBtn").onclick = async () => {
   $("uploadSubmitBtn").disabled = true;
   setStatus("上传中...");
   try {
-    const res = await uploadFiles("/api/file/upload", fileList, {
+    const overwrite = $("uploadOverwriteCheck") && $("uploadOverwriteCheck").checked ? "1" : "";
+    const fields = {
       scope: $("uploadScope").value,
       subDir: $("uploadSubDir").value.trim(),
-    });
+      ...(overwrite ? { overwrite } : {}),
+    };
+    const res = await uploadFiles("/api/file/upload", fileList, fields);
     const data = await res.json();
     if (!res.ok || data.error) throw new Error(data.error || "上传失败");
     $("uploadModal").classList.remove("open");
     await loadInfo(false);
     setStatus("上传成功", "ok");
-    showToast("成功上传 " + (data.uploaded || []).length + " 个文件", "ok");
+    showToast(
+      "成功上传 " +
+        (data.uploaded || []).length +
+        " 个文件" +
+        (data.backupId ? "（已自动备份被覆盖旧版本）" : ""),
+      "ok",
+    );
   } catch (err) {
     setStatus("上传失败", "err");
     showToast(String(err), "err");
@@ -204,6 +214,562 @@ $("uploadSubmitBtn").onclick = async () => {
     $("uploadSubmitBtn").disabled = false;
   }
 };
+
+// --- Rename / Move File or Folder & Code <-> Paper Pool Sync ---
+let renameModalCtx = { oldPath: "", scope: "paper", isDir: false };
+
+function openRenameFileModal(relPath, scope = "paper", isDir = false) {
+  renameModalCtx = { oldPath: relPath, scope, isDir };
+  $("renameModalTitle").textContent = isDir ? "重命名或移动文件夹" : "重命名或移动文件";
+  $("renameScopeLabel").textContent = scope === "code" ? "关联代码目录" : "论文目录";
+  $("renameOldPathText").textContent = relPath;
+  $("renameNewPathInput").value = relPath;
+  $("renameUpdateRefsWrap").style.display = scope === "paper" ? "flex" : "none";
+  $("renameUpdateRefsCheck").checked = scope === "paper";
+  $("renameFileModal").classList.add("open");
+  $("renameNewPathInput").focus();
+  $("renameNewPathInput").select();
+}
+
+$("renameCancelBtn").onclick = () => $("renameFileModal").classList.remove("open");
+$("renameConfirmBtn").onclick = async () => {
+  const newPath = $("renameNewPathInput").value.trim().replace(/\\/g, "/");
+  if (!newPath || newPath === renameModalCtx.oldPath) {
+    $("renameFileModal").classList.remove("open");
+    return;
+  }
+  if (!(await guardDraft())) return;
+  $("renameConfirmBtn").disabled = true;
+  try {
+    const res = await fetch("/api/file/rename", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        scope: renameModalCtx.scope,
+        path: renameModalCtx.oldPath,
+        newPath,
+        updateReferences: renameModalCtx.scope === "paper" && $("renameUpdateRefsCheck").checked,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw Error(data.error || "重命名或移动失败");
+    $("renameFileModal").classList.remove("open");
+    const wasActiveFile =
+      !renameModalCtx.isDir &&
+      state.activeScope === renameModalCtx.scope &&
+      state.activeFile === renameModalCtx.oldPath;
+    const wasActiveImg =
+      !renameModalCtx.isDir &&
+      (state.activeImageScope || "paper") === renameModalCtx.scope &&
+      state.activeImage === renameModalCtx.oldPath;
+    await loadInfo(false);
+    if (wasActiveFile) await openFile(data.newPath, renameModalCtx.scope);
+    else if (wasActiveImg) await openFigurePreview(data.newPath, renameModalCtx.scope, false);
+    const refMsg =
+      data.updatedTexFiles && data.updatedTexFiles.length
+        ? "，并自动同步更新引用：" + data.updatedTexFiles.join(", ")
+        : "";
+    showToast("已重命名/移动为 " + data.newPath + refMsg, "ok", 3200);
+  } catch (err) {
+    showToast(String(err.message || err), "err", 4200);
+  } finally {
+    $("renameConfirmBtn").disabled = false;
+  }
+};
+$("renameNewPathInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    $("renameConfirmBtn").click();
+  }
+});
+
+async function syncCodePoolFileToPaper(codeRelPath, preferredPaperRel = "", forceOverwrite = false) {
+  try {
+    const res = await fetch("/api/file/sync-pool", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        direction: "code_to_paper",
+        sourcePath: codeRelPath,
+        ...(preferredPaperRel ? { targetPath: preferredPaperRel } : {}),
+        overwrite: forceOverwrite,
+      }),
+    });
+    const data = await res.json();
+    if (res.status === 409 && !forceOverwrite && String(data.error || "").includes("同名文件")) {
+      const ok = await reviewDialog({
+        title: "确认覆盖同步论文产物",
+        note:
+          data.error +
+          "\n确认后将先把论文目录中的旧版文件完整备份至 tmp/backups/，再用关联代码工程的最新产物覆盖。",
+        panes: [
+          [
+            "同步路径",
+            "[关联代码] " + codeRelPath + "  →  [论文目录] " + (preferredPaperRel || "(自动匹配池子目录)"),
+          ],
+        ],
+        accept: "备份旧版并同步覆盖",
+        cancel: "取消",
+      });
+      if (ok) return await syncCodePoolFileToPaper(codeRelPath, preferredPaperRel, true);
+      return false;
+    }
+    if (!res.ok || !data.ok) throw Error(data.error || "同步失败");
+    await loadInfo(false);
+    showToast(
+      data.unchanged
+        ? "文件内容完全一致，无需重复写入 (" + data.targetPath + ")"
+        : "已同步至论文目录 " + data.targetPath + (data.backupId ? "（旧版已自动存入备份中心）" : ""),
+      data.unchanged ? "info" : "ok",
+      3200,
+    );
+    return true;
+  } catch (err) {
+    showToast(String(err.message || err), "err", 4200);
+    return false;
+  }
+}
+
+// --- Backup Recovery Center & File/Data Pool Audit UI ---
+let backupUiState = {
+  activeTab: "backups",
+  backups: [],
+  totalCount: 0,
+  totalBytes: 0,
+};
+
+function formatByteSizeShort(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return n + " B";
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+  return (n / (1024 * 1024)).toFixed(2) + " MB";
+}
+
+const POOL_BADGE_LABELS = {
+  manuscript: "源稿",
+  figure: "插图",
+  table: "三线表",
+  data: "数据表",
+  script: "脚本",
+  bib: "文献",
+  draft: "草稿",
+  other: "其他",
+};
+
+function switchBackupCenterTab(tab) {
+  backupUiState.activeTab = tab;
+  document
+    .querySelectorAll("#backupTabSeg button")
+    .forEach((b) => b.classList.toggle("active", b.dataset.bktab === tab));
+  $("backupPanelList").style.display = tab === "backups" ? "flex" : "none";
+  $("backupPanelPools").style.display = tab === "pools" ? "flex" : "none";
+  if (tab === "backups") void refreshBackupCenterList();
+  else void refreshPoolAuditPanel();
+}
+
+document.querySelectorAll("#backupTabSeg button").forEach((b) => {
+  b.onclick = () => switchBackupCenterTab(b.dataset.bktab);
+});
+
+async function openBackupCenterModal(initialTab = "backups") {
+  $("backupCenterModal").classList.add("open");
+  switchBackupCenterTab(initialTab);
+}
+
+$("openBackupCenterBtn").onclick = () => void openBackupCenterModal("backups");
+$("openPoolAuditBtn").onclick = () => void openBackupCenterModal("pools");
+$("backupCloseBtn").onclick = () => $("backupCenterModal").classList.remove("open");
+$("backupRefreshBtn").onclick = () => void refreshBackupCenterList();
+$("poolAuditRefreshBtn").onclick = () => void refreshPoolAuditPanel();
+$("backupPoolFilterSelect").onchange = () => renderBackupTransactionsList();
+
+async function refreshBackupCenterList() {
+  $("backupSummaryText").textContent = "正在读取历史备份...";
+  try {
+    const res = await fetch("/api/backups/list?limit=100");
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw Error(data.error || "读取备份列表失败");
+    backupUiState.backups = data.backups || [];
+    backupUiState.totalCount = data.totalCount || 0;
+    backupUiState.totalBytes = data.totalBytes || 0;
+    renderBackupTransactionsList();
+  } catch (err) {
+    $("backupSummaryText").textContent = "读取失败：" + (err.message || err);
+  }
+}
+
+function renderBackupTransactionsList() {
+  const poolFilter = $("backupPoolFilterSelect").value || "all";
+  const all = backupUiState.backups || [];
+  const filtered =
+    poolFilter === "all" ? all : all.filter((tx) => (tx.files || []).some((f) => f.pool === poolFilter));
+  $("backupSummaryText").textContent =
+    "共 " +
+    backupUiState.totalCount +
+    " 个备份批次（合计 " +
+    formatByteSizeShort(backupUiState.totalBytes) +
+    "）" +
+    (poolFilter !== "all" ? " · 筛选命中 " + filtered.length + " 批" : "");
+
+  const box = $("backupTxList");
+  if (!filtered.length) {
+    box.innerHTML =
+      '<div class="empty-hint">暂无匹配的自动备份记录。工作台在每次改图、改表、覆盖上传、重命名、脚本运行和编辑器保存前都会自动将原文件备份至此。</div>';
+    return;
+  }
+
+  box.innerHTML = filtered
+    .map((tx) => {
+      const timeStr = tx.timestamp ? new Date(tx.timestamp).toLocaleString("zh-CN") : tx.backupId;
+      const filesToShow = poolFilter === "all" ? tx.files : tx.files.filter((f) => f.pool === poolFilter);
+      const fileRows = filesToShow
+        .map(
+          (f) =>
+            '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;padding:4px 6px;border-radius:6px;background:var(--bg-elev);">' +
+            '<div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' +
+            '<span class="fr-cat-pill">' +
+            escapeHtml(POOL_BADGE_LABELS[f.pool] || f.pool) +
+            "</span> " +
+            '<code title="' +
+            escapeHtml(f.relPath) +
+            '">' +
+            escapeHtml(f.relPath) +
+            "</code>" +
+            (f.byteSize
+              ? ' <span style="color:var(--muted);">(' + formatByteSizeShort(f.byteSize) + ")</span>"
+              : "") +
+            "</div>" +
+            '<div style="display:flex;gap:4px;flex-shrink:0;">' +
+            '<button type="button" class="mini-btn ghost" data-bk-prev-id="' +
+            escapeHtml(tx.backupId) +
+            '" data-bk-prev-path="' +
+            escapeHtml(f.relPath) +
+            '">预览</button>' +
+            '<button type="button" class="mini-btn primary" data-bk-rest-id="' +
+            escapeHtml(tx.backupId) +
+            '" data-bk-rest-path="' +
+            escapeHtml(f.relPath) +
+            '">恢复此项</button></div></div>',
+        )
+        .join("");
+
+      return (
+        '<div class="backup-tx-card">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">' +
+        '<strong style="font-size:12.5px;color:var(--text);">' +
+        escapeHtml(tx.reason) +
+        "</strong>" +
+        (tx.files.length > 1
+          ? '<button type="button" class="mini-btn" data-bk-rest-all="' +
+            escapeHtml(tx.backupId) +
+            '">整批恢复 (' +
+            tx.files.length +
+            ")</button>"
+          : "") +
+        "</div>" +
+        '<div style="font-size:11px;color:var(--muted);">' +
+        escapeHtml(timeStr) +
+        " · 批次体积 " +
+        formatByteSizeShort(tx.totalBytes) +
+        "</div>" +
+        fileRows +
+        "</div>"
+      );
+    })
+    .join("");
+
+  box.querySelectorAll("[data-bk-prev-id]").forEach((btn) => {
+    btn.onclick = () => void previewBackupSingleFile(btn.dataset.bkPrevId, btn.dataset.bkPrevPath);
+  });
+  box.querySelectorAll("[data-bk-rest-id]").forEach((btn) => {
+    btn.onclick = () => void executeBackupRestore(btn.dataset.bkRestId, [btn.dataset.bkRestPath]);
+  });
+  box.querySelectorAll("[data-bk-rest-all]").forEach((btn) => {
+    btn.onclick = () => void executeBackupRestore(btn.dataset.bkRestAll, undefined);
+  });
+}
+
+async function previewBackupSingleFile(backupId, relPath) {
+  const pane = $("backupPreviewPane");
+  pane.innerHTML = '<div class="empty-hint">正在生成备份对比预览...</div>';
+  try {
+    const res = await fetch("/api/backups/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ backupId, path: relPath }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw Error(data.error || "预览失败");
+    const pv = data.preview;
+    const headHtml =
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+      "<div><strong><code>" +
+      escapeHtml(pv.relPath) +
+      "</code></strong> · <span style='font-size:11.5px;color:var(--muted);'>备份大小 " +
+      formatByteSizeShort(pv.backupByteSize) +
+      " vs 当前 " +
+      formatByteSizeShort(pv.currentByteSize) +
+      "</span></div>" +
+      '<button type="button" class="mini-btn primary" id="bkPreviewRestoreBtn">恢复到该备份版本</button></div>';
+
+    let bodyHtml = "";
+    if (pv.kind === "image") {
+      bodyHtml =
+        '<div class="backup-fig-compare">' +
+        '<div class="backup-fig-box"><div style="font-size:11.5px;font-weight:700;color:#0f172a;">备份旧版本</div>' +
+        (pv.backupImageDataUrl
+          ? '<img src="' + pv.backupImageDataUrl + '" alt="备份版本预览" />'
+          : '<div class="empty-hint" style="color:#475569;">(该事务前文件尚未创建)</div>') +
+        "</div>" +
+        '<div class="backup-fig-box"><div style="font-size:11.5px;font-weight:700;color:#0f172a;">当前磁盘版本</div>' +
+        (pv.currentImageDataUrl
+          ? '<img src="' + pv.currentImageDataUrl + '" alt="当前磁盘预览" />'
+          : '<div class="empty-hint" style="color:#475569;">(当前磁盘已删除)</div>') +
+        "</div></div>";
+    } else if (pv.kind === "text") {
+      bodyHtml =
+        '<div class="git-text-diff-box" style="max-height:360px;">' +
+        renderUnifiedTextDiffHtml(pv.diffPreview || "") +
+        "</div>";
+    } else {
+      bodyHtml =
+        '<div style="font-size:12px;color:var(--text-2);line-height:1.6;">' +
+        "二进制文件摘要对照：<br/>" +
+        "• 备份版本 SHA-256：<code>" +
+        escapeHtml(pv.backupSha256 || "无") +
+        "</code><br/>" +
+        "• 当前版本 SHA-256：<code>" +
+        escapeHtml(pv.currentSha256 || "已删除") +
+        "</code></div>";
+    }
+    pane.innerHTML = headHtml + bodyHtml;
+    const rBtn = pane.querySelector("#bkPreviewRestoreBtn");
+    if (rBtn) rBtn.onclick = () => void executeBackupRestore(backupId, [relPath]);
+  } catch (err) {
+    pane.innerHTML = '<div style="color:var(--err);">' + escapeHtml(String(err.message || err)) + "</div>";
+  }
+}
+
+async function executeBackupRestore(backupId, paths) {
+  if (!(await guardDraft())) return;
+  try {
+    const prevRes = await fetch("/api/backups/restore", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ backupId, ...(paths ? { paths } : {}), preview: true }),
+    });
+    const prevData = await prevRes.json();
+    if (!prevRes.ok || !prevData.ok) throw Error(prevData.error || "恢复预演失败");
+    if (!prevData.restoredFiles.length) {
+      showToast("所选文件与该备份版本完全一致，无需恢复", "info", 2200);
+      return;
+    }
+    const ok = await reviewDialog({
+      title: "确认从备份中心恢复文件",
+      note:
+        "恢复前系统会先自动为当前磁盘状态新建一份安全备份（可随时撤回）。" +
+        (prevData.driftedFiles.length
+          ? "\n提示：以下文件在该备份批次之后曾有过后续修改，确认后将回滚至所选历史备份状态。"
+          : ""),
+      panes: [["即将恢复的文件 (" + prevData.restoredFiles.length + ")", prevData.restoredFiles.join("\n")]],
+      accept: "安全备份当前状态并恢复",
+      cancel: "取消",
+    });
+    if (!ok) return;
+
+    const res = await fetch("/api/backups/restore", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ backupId, ...(paths ? { paths } : {}), preview: false }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw Error(data.error || "恢复失败");
+    await loadInfo(false);
+    if (state.activeScope === "paper" && state.activeFile && data.restoredFiles.includes(state.activeFile)) {
+      await openFile(state.activeFile, "paper");
+    }
+    if (
+      state.activeImage &&
+      (state.activeImageScope || "paper") === "paper" &&
+      data.restoredFiles.includes(state.activeImage)
+    ) {
+      await openFigurePreview(state.activeImage, "paper", false);
+    }
+    await refreshBackupCenterList();
+    showToast("已恢复 " + data.restoredFiles.length + " 个文件（恢复前状态已自动备份）", "ok", 3200);
+  } catch (err) {
+    showToast(String(err.message || err), "err", 4200);
+  }
+}
+
+$("backupPruneBtn").onclick = async () => {
+  if (
+    !window.confirm(
+      "仅清理较早的普通「编辑器保存」备份（保留最近 30 个备份批次及所有改图/改表/删除/上传重要备份）？",
+    )
+  ) {
+    return;
+  }
+  try {
+    const res = await fetch("/api/backups/prune", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keepLatest: 30, onlyRoutineSaves: true }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw Error(data.error || "清理失败");
+    await refreshBackupCenterList();
+    showToast(
+      "已清理 " + data.deletedCount + " 个旧日常备份，释放 " + formatByteSizeShort(data.freedBytes),
+      "ok",
+      2800,
+    );
+  } catch (err) {
+    showToast(String(err.message || err), "err", 4000);
+  }
+};
+
+async function refreshPoolAuditPanel() {
+  const box = $("poolAuditContent");
+  box.innerHTML = '<div class="empty-hint">正在扫描论文文件池、数据池、引用完整性与关联代码同步状态...</div>';
+  try {
+    const res = await fetch("/api/pools/audit");
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw Error(data.error || "文件池体检失败");
+    const r = data.report;
+    const p = r.paperCounts || {};
+    const c = r.codeCounts || {};
+
+    const countsCard =
+      '<div class="hub-section" style="padding:10px 12px;display:flex;flex-direction:column;gap:6px;">' +
+      "<strong>各文件池与数据池资产分布</strong>" +
+      '<div style="font-size:12px;color:var(--text-2);line-height:1.6;">' +
+      "• <b>论文目录</b>：源稿 " +
+      (p.manuscript || 0) +
+      " · 插图池 " +
+      (p.figure || 0) +
+      " · 表格片段池 " +
+      (p.table || 0) +
+      " · 数据池 " +
+      (p.data || 0) +
+      " · 脚本池 " +
+      (p.script || 0) +
+      " · 文献库 " +
+      (p.bib || 0) +
+      " · 草稿 " +
+      (p.draft || 0) +
+      "<br/>• <b>关联代码工程</b>：" +
+      (state.workspace?.codeDir
+        ? "脚本池 " +
+          (c.script || 0) +
+          " · 数据池 " +
+          (c.data || 0) +
+          " · 图稿产物 " +
+          (c.figure || 0) +
+          " · 其他文件 " +
+          ((c.manuscript || 0) + (c.draft || 0) + (c.other || 0))
+        : '<span style="color:var(--muted);">尚未关联代码目录（可在顶部「论文库」一键绑定）</span>') +
+      "</div></div>";
+
+    const syncRows = (r.codeSyncCandidates || [])
+      .map(
+        (cand) =>
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:6px;background:var(--bg-elev);font-size:12px;">' +
+          "<div><span class='fr-cat-pill'>" +
+          escapeHtml(POOL_BADGE_LABELS[cand.pool] || cand.pool) +
+          "</span> <code>[代码] " +
+          escapeHtml(cand.codeRelPath) +
+          "</code> → <code>[论文] " +
+          escapeHtml(cand.paperRelPath) +
+          "</code> " +
+          '<span style="color:var(--muted);">(' +
+          (cand.reason === "linked_script_output" ? "关联脚本产物已更新" : "同名产物版本不一致") +
+          ")</span></div>" +
+          '<button type="button" class="mini-btn primary" data-pool-sync-src="' +
+          escapeHtml(cand.codeRelPath) +
+          '" data-pool-sync-dst="' +
+          escapeHtml(cand.paperRelPath) +
+          '">备份旧版并同步</button></div>',
+      )
+      .join("");
+
+    const syncCard = state.workspace?.codeDir
+      ? '<div class="hub-section" style="padding:10px 12px;display:flex;flex-direction:column;gap:6px;">' +
+        "<strong>关联代码工程 → 论文文件池待同步产物 (" +
+        (r.codeSyncCandidates || []).length +
+        ")</strong>" +
+        (syncRows ||
+          '<div style="font-size:12px;color:var(--ok);">✓ 关联代码与论文目录中的同名图表/数据产物均已同步一致。</div>') +
+        "</div>"
+      : "";
+
+    const issues = [];
+    for (const mf of r.missingFigures || []) {
+      issues.push(
+        "⚠ 缺失插图引用：<code>" +
+          escapeHtml(mf.texFile) +
+          "</code> 引用了未找到的图稿 <code>" +
+          escapeHtml(mf.ref) +
+          "</code>",
+      );
+    }
+    for (const mi of r.missingTexInputs || []) {
+      issues.push("⚠ 缺失子章节/表格引用：主稿依赖未找到 <code>" + escapeHtml(mi) + "</code>");
+    }
+    for (const bb of r.brokenBindings || []) {
+      issues.push(
+        "⚠ 数据/脚本绑定失效：<code>" +
+          escapeHtml(bb.label) +
+          "</code> 指向的源文件已缺失 (<code>" +
+          escapeHtml(bb.targetPath) +
+          "</code>)",
+      );
+    }
+    for (const sb of r.staleBindings || []) {
+      issues.push(
+        "● 源数据/脚本已更新待重刷：<code>" +
+          escapeHtml(sb.label) +
+          "</code> (<code>" +
+          escapeHtml(sb.targetPath) +
+          "</code>)",
+      );
+    }
+
+    const healthCard =
+      '<div class="hub-section" style="padding:10px 12px;display:flex;flex-direction:column;gap:6px;">' +
+      "<strong>引用完整性与数据溯源健康度</strong>" +
+      (issues.length
+        ? '<div style="font-size:12px;line-height:1.65;display:flex;flex-direction:column;gap:3px;">' +
+          issues.map((x) => "<div>" + x + "</div>").join("") +
+          "</div>"
+        : '<div style="font-size:12px;color:var(--ok);">✓ 所有插图引用、子文件 \\input 及已绑定数据表/脚本路径均完整有效。</div>') +
+      (r.unreferencedFigures?.length || r.unreferencedTables?.length
+        ? '<details style="font-size:11.5px;color:var(--muted);margin-top:4px;"><summary style="cursor:pointer;">查看当前未被主稿/补充材料直接引用的池内候选文件（插图 ' +
+          (r.unreferencedFigures?.length || 0) +
+          " · 表格 " +
+          (r.unreferencedTables?.length || 0) +
+          "）</summary><div style='margin-top:5px;line-height:1.55;'>" +
+          [...(r.unreferencedFigures || []), ...(r.unreferencedTables || [])]
+            .slice(0, 60)
+            .map((u) => "<code>" + escapeHtml(u) + "</code>")
+            .join(" 、 ") +
+          "</div></details>"
+        : "") +
+      "</div>";
+
+    box.innerHTML = countsCard + syncCard + healthCard;
+    box.querySelectorAll("[data-pool-sync-src]").forEach((btn) => {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        const ok = await syncCodePoolFileToPaper(btn.dataset.poolSyncSrc, btn.dataset.poolSyncDst, true);
+        if (ok) await refreshPoolAuditPanel();
+        else btn.disabled = false;
+      };
+    });
+  } catch (err) {
+    box.innerHTML = '<div style="color:var(--err);">' + escapeHtml(String(err.message || err)) + "</div>";
+  }
+}
 
 $("deleteActiveFileBtn").onclick = () => {
   if (!state.activeFile) {
@@ -780,56 +1346,56 @@ function getCommandRegistry() {
     },
     {
       id: "p2:zotero",
-      group: "扩展生态 P2",
+      group: "数据与协作",
       label: "Zotero 本地只读连接与 BibTeX/CSL-JSON 对照导入",
       keywords: "zotero csl bibtex import 文献 导入 只读",
       run: () => openP2ToolTab("zotero"),
     },
     {
       id: "p2:workbook",
-      group: "扩展生态 P2",
+      group: "数据与协作",
       label: "XLSX 工作簿无宏导入与分析记录",
       keywords: "xlsx excel workbook 工作簿 表格 隐藏行 公式",
       run: () => openP2ToolTab("workbook"),
     },
     {
       id: "p2:scripts",
-      group: "扩展生态 P2",
+      group: "数据与协作",
       label: "Python/R/Quarto/Notebook 数据脚本关联与复现",
       keywords: "script python r quarto notebook 脚本 复现 种子",
       run: () => openP2ToolTab("scripts"),
     },
     {
       id: "p2:checklist",
-      group: "扩展生态 P2",
+      group: "数据与协作",
       label: "研究类型专用检查表（CLAIM / NeurIPS / TRIPOD / PRISMA / STROBE）",
       keywords: "checklist claim neurips tripod prisma strobe 检查表 报告规范",
       run: () => openP2ToolTab("checklist"),
     },
     {
       id: "p2:collab",
-      group: "扩展生态 P2",
+      group: "数据与协作",
       label: "导师与合作者离线审阅包导出与多评阅人批注合并",
       keywords: "collaborator advisor review packet 合作者 导师 审阅包",
       run: () => openP2ToolTab("collab"),
     },
     {
       id: "p2:chinese",
-      group: "扩展生态 P2",
+      group: "数据与协作",
       label: "中文期刊与学位论文配置（GB/T 7714—2015/2025）",
       keywords: "chinese thesis gbt 7714 中文 学位论文 期刊 双语",
       run: () => openP2ToolTab("chinese"),
     },
     {
       id: "p2:venues",
-      group: "扩展生态 P2",
+      group: "数据与协作",
       label: "多刊会选刊与转投成本并排比较",
       keywords: "venue transfer compare 选刊 转投 比较",
       run: () => openP2ToolTab("venues"),
     },
     {
       id: "p2:proof",
-      group: "扩展生态 P2",
+      group: "数据与协作",
       label: "出版社校样核查与只读研究归档 (SHA-256)",
       keywords: "proof archive doi 校样 负号 图例 归档",
       run: () => openP2ToolTab("proof"),
@@ -840,6 +1406,20 @@ function getCommandRegistry() {
       label: "设置目标期刊、投稿阶段与稿件类型",
       keywords: "journal venue 目标期刊 投稿 页数 模板",
       run: () => $("openJournalQuickBtn").click(),
+    },
+    {
+      id: "act:backups",
+      group: "投稿与版本",
+      label: "打开备份恢复中心（并排预览与恢复历史插图、三线表、数据与文稿）",
+      keywords: "backup restore undo figure table 备份 恢复 找回 插图 表格 历史",
+      run: () => void openBackupCenterModal("backups"),
+    },
+    {
+      id: "act:pool-audit",
+      group: "投稿与版本",
+      label: "运行文件池/数据池体检与关联代码产物同步",
+      keywords: "pool audit sync code data figure 文件池 数据池 体检 关联代码 同步",
+      run: () => void openBackupCenterModal("pools"),
     },
     {
       id: "act:git",

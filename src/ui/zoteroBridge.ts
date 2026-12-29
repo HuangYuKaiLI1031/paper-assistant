@@ -222,7 +222,7 @@ export async function fetchZoteroLocalLibrary(params?: {
   signal?: AbortSignal;
 }): Promise<ZoteroLocalFetchResult> {
   const endpoint = validateLocalZoteroEndpoint(params?.baseUrl);
-  const limit = Math.max(1, Math.min(200, Math.floor(params?.limit ?? 100)));
+  const limit = Math.max(1, Math.min(300, Math.floor(params?.limit ?? 150)));
   if (params?.signal?.aborted) throw new AppError(499, "Zotero 读取已取消");
 
   try {
@@ -741,15 +741,23 @@ function candidateToBibtex(
   }
   usedKeys.add(key);
 
-  const built = buildBibtexEntry({
-    title: cand.title,
-    authors: cand.authors || "Unknown",
-    year: cand.year || 0,
-    venue: cand.venue,
-    doi: cand.doi || undefined,
-    arxivId: cand.arxivId || undefined,
-    authorNames: cand.authorNames.length ? cand.authorNames : undefined,
-  });
+  const rawEntry = cand.rawBibtex?.trim() ? parseBibEntries(cand.rawBibtex)[0] : undefined;
+  const built =
+    rawEntry && !rawEntry.invalid && Object.keys(rawEntry.rawFields).length >= 3
+      ? [
+          `@${rawEntry.entryType}{${key},`,
+          ...Object.entries(rawEntry.rawFields).map(([k, v]) => `  ${k}=${v},`),
+          "}",
+        ].join("\n")
+      : buildBibtexEntry({
+          title: cand.title,
+          authors: cand.authors || "Unknown",
+          year: cand.year || 0,
+          venue: cand.venue,
+          doi: cand.doi || undefined,
+          arxivId: cand.arxivId || undefined,
+          authorNames: cand.authorNames.length ? cand.authorNames : undefined,
+        });
   // Preserve chosen collision-free key & optional zotero key note
   const withKey = built.replace(/^(@\w+\{)[^,]+,/, `$1${key},`);
   const extraLines: string[] = [];

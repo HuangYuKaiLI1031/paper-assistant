@@ -109,30 +109,63 @@ export function entryFor(root: string, requested?: string, configured?: string, 
   return entries[0];
 }
 
-/** Preserve offsets and newlines when hiding comments, literal code and verbatim blocks. */
+/** Preserve offsets and newlines when hiding comments, literal code and verbatim blocks.
+ * Escaped `\%` preserves `%` at its exact byte/char index (`" %"`), keeping percentage units visible. */
 export function maskTex(source: string) {
   return source.replace(
     /\\(?:[%\\]|verb\*?([^\w\s]).*?\1|begin\{(verbatim\*?|lstlisting|minted|comment)\}[\s\S]*?\\end\{\2\})|%[^\r\n]*/g,
-    (text) => text.replace(/[^\r\n]/g, " "),
+    (text) => (text === "\\%" ? " %" : text.replace(/[^\r\n]/g, " ")),
   );
 }
 
 /** Strip unescaped % line comments and \begin{comment}...\end{comment} while preserving \% and verbatim blocks and keeping exact line numbers (1:1 \n count). */
 export function redactTexComments(source: string): { text: string; removedComments: number } {
+  const mapped = redactTexCommentsWithMap(source);
+  return { text: mapped.text, removedComments: mapped.removedComments };
+}
+
+/** Same comment stripping as `redactTexComments`, plus an index array mapping each redacted char back to its raw offset in `source`. */
+export function redactTexCommentsWithMap(source: string): {
+  text: string;
+  removedComments: number;
+  rawOffsets: number[];
+} {
   let removedComments = 0;
-  const text = source.replace(
-    /\\(?:[%\\]|verb\*?([^\w\s]).*?\1|begin\{(verbatim\*?|lstlisting|minted)\}[\s\S]*?\\end\{\2\})|\\begin\{comment\}[\s\S]*?\\end\{comment\}|[ \t]*%[^\r\n]*/g,
-    (match) => {
-      if (match.startsWith("\\begin{comment}")) {
-        removedComments++;
-        return match.replace(/[^\r\n]/g, "");
-      }
-      if (match.startsWith("\\")) return match;
+  let out = "";
+  const rawOffsets: number[] = [];
+  const re =
+    /\\(?:[%\\]|verb\*?([^\w\s]).*?\1|begin\{(verbatim\*?|lstlisting|minted)\}[\s\S]*?\\end\{\2\})|\\begin\{comment\}[\s\S]*?\\end\{comment\}|[ \t]*%[^\r\n]*/g;
+  let cursor = 0;
+  for (const match of source.matchAll(re)) {
+    const start = match.index!;
+    for (let i = cursor; i < start; i++) {
+      out += source[i];
+      rawOffsets.push(i);
+    }
+    const text = match[0];
+    if (text.startsWith("\\begin{comment}")) {
       removedComments++;
-      return "";
-    },
-  );
-  return { text, removedComments };
+      for (let i = 0; i < text.length; i++) {
+        if (text[i] === "\r" || text[i] === "\n") {
+          out += text[i];
+          rawOffsets.push(start + i);
+        }
+      }
+    } else if (text.startsWith("\\")) {
+      for (let i = 0; i < text.length; i++) {
+        out += text[i];
+        rawOffsets.push(start + i);
+      }
+    } else {
+      removedComments++;
+    }
+    cursor = start + text.length;
+  }
+  for (let i = cursor; i < source.length; i++) {
+    out += source[i];
+    rawOffsets.push(i);
+  }
+  return { text: out, removedComments, rawOffsets };
 }
 
 export interface SourceSegment {

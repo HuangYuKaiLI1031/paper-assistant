@@ -25,11 +25,24 @@ export function getHighlightHex(color: HighlightColorName): string {
   );
 }
 
-function buildPreambleMacroBlock(enabledInPdf: boolean, color: HighlightColorName): string {
+function buildPreambleMacroBlock(
+  enabledInPdf: boolean,
+  color: HighlightColorName,
+  variant: "current" | "legacy" | "robust" = "current",
+): string {
   const [r, g, b] = HIGHLIGHT_RGB_MAP[color] || HIGHLIGHT_RGB_MAP.RoyalBlue;
-  const macroDef = enabledInPdf
-    ? "\\providecommand{\\parev}[2][1]{{\\color{paRevColor}#2}}"
-    : "\\providecommand{\\parev}[2][1]{#2}";
+  const macroDef =
+    variant === "legacy"
+      ? enabledInPdf
+        ? "\\providecommand{\\parev}[2][1]{{\\color{paRevColor}#2}}"
+        : "\\providecommand{\\parev}[2][1]{#2}"
+      : variant === "robust"
+        ? enabledInPdf
+          ? "\\DeclareRobustCommand{\\parev}[2][1]{\\ifdefined\\texorpdfstring\\texorpdfstring{{\\color{paRevColor}#2}}{#2}\\else{\\color{paRevColor}#2}\\fi}"
+          : "\\DeclareRobustCommand{\\parev}[2][1]{#2}"
+        : enabledInPdf
+          ? "\\providecommand{\\parev}[2][1]{\\ifdefined\\texorpdfstring\\texorpdfstring{{\\color{paRevColor}#2}}{#2}\\else{\\color{paRevColor}#2}\\fi}"
+          : "\\providecommand{\\parev}[2][1]{#2}";
   return [
     BLOCK_START,
     "\\usepackage{xcolor}",
@@ -56,10 +69,12 @@ function withoutBlock(raw: string) {
     throw new AppError(422, "修订宏标记不完整，已停止");
   const block = raw.slice(s, e + BLOCK_END.length).replace(/\r\n/g, "\n");
   const supported = (Object.keys(HIGHLIGHT_RGB_MAP) as HighlightColorName[]).some((color) =>
-    [true, false].some((enabled) => {
-      const generated = buildPreambleMacroBlock(enabled, color);
-      return block === generated || block === generated.replace("\\usepackage{xcolor}\n", "");
-    }),
+    [true, false].some((enabled) =>
+      (["current", "legacy", "robust"] as const).some((variant) => {
+        const generated = buildPreambleMacroBlock(enabled, color, variant);
+        return block === generated || block === generated.replace("\\usepackage{xcolor}\n", "");
+      }),
+    ),
   );
   if (!supported || raw.indexOf(BLOCK_END, e + 1) >= 0 || (s > 0 && raw[s - 1] !== "\n"))
     throw new AppError(422, "修订宏已被自定义或标记不完整，请人工检查");
@@ -148,15 +163,44 @@ export function wrapReplacementInHighlightMacro(replacementLatex: string, roundT
   if (/^\\parev(?:\[[^\]]*\])?\{[\s\S]*\}$/.test(trimmed)) {
     return replacementLatex;
   }
-  // Never wrap \documentclass or \begin{document}
-  if (/\\(?:documentclass|begin\{document\}|end\{document\})/.test(trimmed)) {
+  // Never wrap \documentclass, \begin{document}, or outer float environments (\begin{figure}/\begin{table})
+  if (/\\(?:documentclass|begin\{document\}|end\{document\}|begin\{(?:figure|table)\*?\})/.test(trimmed)) {
     return replacementLatex;
   }
 
-  // If snippet starts with a structural heading like `\section{...}\nBody...`, highlight inside or after heading safely
-  const headingPrefix = trimmed.match(/^(\\(?:section|subsection|subsubsection)\*?\{[^{}]*\}\s*)([\s\S]+)$/);
-  if (headingPrefix) {
-    return `${headingPrefix[1]}\\parev[R${roundTag}]{${headingPrefix[2].trim()}}`;
+  const safeWrapBody = (body: string) => {
+    const lastLine = body.split(/\r?\n/).at(-1) ?? "";
+    const endsWithComment = /(?:^|[^\\])(?:\\\\)*%/.test(lastLine);
+    return `\\parev[R${roundTag}]{${body}${endsWithComment ? "\n" : ""}}`;
+  };
+
+  // If snippet starts with a structural heading like `\section{...}\nBody...` (including nested braces), highlight after heading safely
+  const headingStart = trimmed.match(/^\\(?:section|subsection|subsubsection)\*?(?:\[[^\]]*\])?\s*\{/);
+  if (headingStart) {
+    let depth = 0;
+    let closeIdx = -1;
+    for (let i = headingStart[0].length - 1; i < trimmed.length; i++) {
+      if (trimmed[i] === "\\" && (trimmed[i + 1] === "{" || trimmed[i + 1] === "}")) {
+        i++;
+        continue;
+      }
+      if (trimmed[i] === "{") depth++;
+      else if (trimmed[i] === "}") {
+        depth--;
+        if (depth === 0) {
+          closeIdx = i;
+          break;
+        }
+      }
+    }
+    if (closeIdx > 0) {
+      const afterHeading = trimmed.slice(closeIdx + 1);
+      const ws = afterHeading.match(/^\s*/)?.[0] ?? "";
+      const body = afterHeading.trim();
+      if (body) {
+        return `${trimmed.slice(0, closeIdx + 1)}${ws}${safeWrapBody(body)}`;
+      }
+    }
   }
 
   // Preserve leading/trailing whitespace around trimmed content
@@ -164,7 +208,7 @@ export function wrapReplacementInHighlightMacro(replacementLatex: string, roundT
   const trailMatch = replacementLatex.match(/\s*$/);
   const lead = leadMatch ? leadMatch[0] : "";
   const trail = trailMatch ? trailMatch[0] : "";
-  return `${lead}\\parev[R${roundTag}]{${trimmed}}${trail}`;
+  return `${lead}${safeWrapBody(trimmed)}${trail}`;
 }
 
 /**

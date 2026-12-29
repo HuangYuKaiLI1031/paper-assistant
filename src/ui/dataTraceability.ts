@@ -8,6 +8,7 @@ import {
   publish,
   resolveUnder,
   versionOf,
+  withFileLocks,
   writeJson,
 } from "../lib/files.js";
 import { generateJournalBooktabsLatex, MAX_TABULAR_FILE_BYTES } from "./academicTools.js";
@@ -164,7 +165,7 @@ export function loadDataBindings(paperDir: string): StoredDataBindingsFile {
   }
 }
 
-export function saveDataBindings(paperDir: string, store: StoredDataBindingsFile): void {
+function saveDataBindingsUnlocked(paperDir: string, store: StoredDataBindingsFile): void {
   const fp = bindingsStorePath(paperDir);
   const trimmedSnapshots = (store.undoSnapshots ?? []).slice(-30);
   writeJson(fp, {
@@ -175,51 +176,62 @@ export function saveDataBindings(paperDir: string, store: StoredDataBindingsFile
   });
 }
 
+export function saveDataBindings(paperDir: string, store: StoredDataBindingsFile): void {
+  const fp = bindingsStorePath(paperDir);
+  withFileLocks([fp], () => saveDataBindingsUnlocked(paperDir, store));
+}
+
 export function upsertTrackedTableBinding(
   paperDir: string,
   input: Omit<TrackedTableBinding, "id" | "updatedAt"> & { id?: string },
 ): TrackedTableBinding {
-  const store = loadDataBindings(paperDir);
-  const existingIdx = store.tables.findIndex(
-    (t) => (input.id && t.id === input.id) || t.label === input.label,
-  );
-  const record: TrackedTableBinding = {
-    ...input,
-    id: input.id ?? (existingIdx >= 0 ? store.tables[existingIdx].id : "tbl-" + randomUUID().slice(0, 12)),
-    updatedAt: Date.now(),
-  };
-  if (existingIdx >= 0) {
-    store.tables[existingIdx] = record;
-  } else {
-    store.tables.push(record);
-  }
-  saveDataBindings(paperDir, store);
-  return record;
+  const fp = bindingsStorePath(paperDir);
+  return withFileLocks([fp], () => {
+    const store = loadDataBindings(paperDir);
+    const existingIdx = store.tables.findIndex(
+      (t) => (input.id && t.id === input.id) || t.label === input.label,
+    );
+    const record: TrackedTableBinding = {
+      ...input,
+      id: input.id ?? (existingIdx >= 0 ? store.tables[existingIdx].id : "tbl-" + randomUUID().slice(0, 12)),
+      updatedAt: Date.now(),
+    };
+    if (existingIdx >= 0) {
+      store.tables[existingIdx] = record;
+    } else {
+      store.tables.push(record);
+    }
+    saveDataBindingsUnlocked(paperDir, store);
+    return record;
+  });
 }
 
 export function upsertTrackedFigureBinding(
   paperDir: string,
   input: Omit<TrackedFigureBinding, "id" | "updatedAt"> & { id?: string },
 ): TrackedFigureBinding {
-  const store = loadDataBindings(paperDir);
-  const existingIdx = store.figures.findIndex(
-    (f) =>
-      (input.id && f.id === input.id) ||
-      f.figureRelPath === input.figureRelPath ||
-      (Boolean(input.label) && f.label === input.label),
-  );
-  const record: TrackedFigureBinding = {
-    ...input,
-    id: input.id ?? (existingIdx >= 0 ? store.figures[existingIdx].id : "fig-" + randomUUID().slice(0, 12)),
-    updatedAt: Date.now(),
-  };
-  if (existingIdx >= 0) {
-    store.figures[existingIdx] = record;
-  } else {
-    store.figures.push(record);
-  }
-  saveDataBindings(paperDir, store);
-  return record;
+  const fp = bindingsStorePath(paperDir);
+  return withFileLocks([fp], () => {
+    const store = loadDataBindings(paperDir);
+    const existingIdx = store.figures.findIndex(
+      (f) =>
+        (input.id && f.id === input.id) ||
+        f.figureRelPath === input.figureRelPath ||
+        (Boolean(input.label) && f.label === input.label),
+    );
+    const record: TrackedFigureBinding = {
+      ...input,
+      id: input.id ?? (existingIdx >= 0 ? store.figures[existingIdx].id : "fig-" + randomUUID().slice(0, 12)),
+      updatedAt: Date.now(),
+    };
+    if (existingIdx >= 0) {
+      store.figures[existingIdx] = record;
+    } else {
+      store.figures.push(record);
+    }
+    saveDataBindingsUnlocked(paperDir, store);
+    return record;
+  });
 }
 
 export function collectAllLabelsInManuscript(
@@ -320,6 +332,7 @@ export function prepareTableInsertionInManuscript(params: {
   entryTex?: string;
   tableLatex: string;
   unsavedBuffers?: Record<string, string>;
+  persistBinding?: boolean;
   registerBinding?: {
     source?: BoundDatasetSource;
     params?: TableGenerationParams;
@@ -425,7 +438,7 @@ export function prepareTableInsertionInManuscript(params: {
   const updatedTargetTex = beforeSlice + (needLeadNewline ? eol : "") + normalizedBlock + eol + afterSlice;
 
   let binding: TrackedTableBinding | undefined;
-  if (params.registerBinding?.source) {
+  if (params.registerBinding?.source && params.persistBinding !== false) {
     binding = upsertTrackedTableBinding(params.paperDir, {
       label: finalLabel,
       targetTexFile: targetRel,

@@ -3,7 +3,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { AppError, resolveUnder, withFileLocks, writeJson } from "../lib/files.js";
+import { AppError, fileVersion, resolveUnder, withFileLocks, writeJson } from "../lib/files.js";
+import { recordExternalPaperBackup } from "./backupManager.js";
 import { walkFiles } from "./paperTree.js";
 
 const execFileAsync = promisify(execFile);
@@ -63,6 +64,7 @@ export interface ScriptRunRecord {
   inputHashes: Record<string, string>;
   outputs: ArtifactSnapshotRecord[];
   comparisons: ArtifactComparisonResult[];
+  backupId?: string;
   stdoutTail: string;
   stderrTail: string;
 }
@@ -110,6 +112,34 @@ export interface ScriptExecutionScopePreview {
 
 function lineagePath(paperDir: string): string {
   return resolveUnder(paperDir, ".paper-assistant/script-lineage.json", true);
+}
+
+function resolveScopedArtifactPath(
+  rawSpec: string,
+  defaultScope: "paper" | "code",
+  paperDir: string,
+  codeDir?: string,
+): { absPath: string; scope: "paper" | "code"; innerRel: string; rawSpec: string } {
+  const trimmed = rawSpec.trim().replace(/\\/g, "/");
+  let scope: "paper" | "code" = defaultScope;
+  let innerRel = trimmed;
+  if (/^paper:/i.test(trimmed)) {
+    scope = "paper";
+    innerRel = trimmed.slice(6).trim();
+  } else if (/^code:/i.test(trimmed)) {
+    scope = "code";
+    innerRel = trimmed.slice(5).trim();
+  }
+  const baseDir = scope === "code" ? codeDir : paperDir;
+  if (!baseDir) {
+    throw new AppError(400, `产物路径 "${rawSpec}" 指向关联代码目录，但当前工作区尚未配置 codeDir`);
+  }
+  return {
+    absPath: resolveUnder(baseDir, innerRel),
+    scope,
+    innerRel,
+    rawSpec: trimmed,
+  };
 }
 
 function detectRuntimeFromExt(relPath: string): ScriptRuntimeKind | null {
@@ -347,13 +377,15 @@ export async function previewScriptExecutionScope(params: {
   if (!existsSync(scriptAbs)) throw new AppError(404, `脚本文件已不存在: ${link.scriptRelPath}`);
   const scriptSha256 = createHash("sha256").update(readFileSync(scriptAbs)).digest("hex");
 
-  const workDir = link.workingDirScope === "code" && params.codeDir ? params.codeDir : params.paperDir;
+  const workScope: "paper" | "code" = link.workingDirScope === "code" && params.codeDir ? "code" : "paper";
+  const workDir = workScope === "code" ? params.codeDir! : params.paperDir;
   const code = extractSourceTextForScan(scriptAbs, link.runtime);
   const scanned = analyzeScriptStaticScope(code);
 
   const hashList = (files: string[]) =>
     files.map((relPath) => {
-      const abs = resolveUnder(workDir, relPath);
+      const resolvedTarget = resolveScopedArtifactPath(relPath, workScope, params.paperDir, params.codeDir);
+      const abs = resolvedTarget.absPath;
       const exists = existsSync(abs) && statSync(abs).isFile();
       return {
         relPath,
@@ -413,8 +445,7 @@ function readPngHeader(buf: Buffer): ArtifactSnapshotRecord["pngMeta"] | undefin
   };
 }
 
-function snapshotArtifact(workDir: string, relPath: string): ArtifactSnapshotRecord {
-  const abs = resolveUnder(workDir, relPath);
+function snapshotArtifactResolved(abs: string, relPath: string): ArtifactSnapshotRecord {
   if (!existsSync(abs) || !statSync(abs).isFile()) {
     return { relPath, exists: false, byteSize: 0, sha256: "", kind: "binary" };
   }
@@ -673,22 +704,37 @@ export async function executeLinkedScriptAndCompare(params: {
   if (!scriptBase) throw new AppError(400, "缺少脚本所在目录");
   const scriptAbs = resolveUnder(scriptBase, link.scriptRelPath);
   if (!existsSync(scriptAbs)) throw new AppError(404, `找不到脚本文件: ${link.scriptRelPath}`);
-  const workDir = link.workingDirScope === "code" && params.codeDir ? params.codeDir : params.paperDir;
+  const workScope: "paper" | "code" = link.workingDirScope === "code" && params.codeDir ? "code" : "paper";
+  const workDir = workScope === "code" ? params.codeDir! : params.paperDir;
+
+  const resolvedOutputs = link.outputFiles.map((rel) =>
+    resolveScopedArtifactPath(rel, workScope, params.paperDir, params.codeDir),
+  );
+  const preRunPaperSnapshots = resolvedOutputs
+    .filter((o) => o.scope === "paper")
+    .map((o) => {
+      const exists = existsSync(o.absPath) && statSync(o.absPath).isFile();
+      return {
+        absPath: o.absPath,
+        beforeVersion: exists ? fileVersion(o.absPath) : null,
+        beforeBytes: exists && statSync(o.absPath).size <= 64 * 1024 * 1024 ? readFileSync(o.absPath) : null,
+      };
+    });
 
   const prevSnapshots = new Map<string, ArtifactSnapshotRecord>();
   for (const out of link.lastRun?.outputs || []) prevSnapshots.set(out.relPath, out);
-  for (const rel of link.outputFiles) {
-    if (!prevSnapshots.has(rel)) {
-      const existingOnDisk = snapshotArtifact(workDir, rel);
-      if (existingOnDisk.exists) prevSnapshots.set(rel, existingOnDisk);
+  for (const o of resolvedOutputs) {
+    if (!prevSnapshots.has(o.rawSpec)) {
+      const existingOnDisk = snapshotArtifactResolved(o.absPath, o.rawSpec);
+      if (existingOnDisk.exists) prevSnapshots.set(o.rawSpec, existingOnDisk);
     }
   }
 
   const inputHashes: Record<string, string> = {};
   for (const rel of link.inputFiles) {
-    const abs = resolveUnder(workDir, rel);
-    inputHashes[rel] = existsSync(abs)
-      ? createHash("sha256").update(readFileSync(abs)).digest("hex")
+    const resolvedInput = resolveScopedArtifactPath(rel, workScope, params.paperDir, params.codeDir);
+    inputHashes[rel] = existsSync(resolvedInput.absPath)
+      ? createHash("sha256").update(readFileSync(resolvedInput.absPath)).digest("hex")
       : "MISSING";
   }
 
@@ -701,6 +747,8 @@ export async function executeLinkedScriptAndCompare(params: {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PYTHONIOENCODING: "utf-8",
+    PA_PAPER_DIR: params.paperDir,
+    ...(params.codeDir ? { PA_CODE_DIR: params.codeDir } : {}),
     ...(seed ? { PA_SEED: seed } : {}),
     ...(validPythonHashSeed ? { PYTHONHASHSEED: seed } : {}),
   };
@@ -709,7 +757,8 @@ export async function executeLinkedScriptAndCompare(params: {
   if (link.runtime === "notebook") {
     // Execute code cells sequentially in Python without needing Jupyter kernel daemon
     const runner = [
-      "import json, sys",
+      "import json, os, sys",
+      "sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[1])))",
       "with open(sys.argv[1], encoding='utf-8') as _f:",
       "    nb = json.load(_f)",
       "ns = {'__name__': '__main__', '__file__': sys.argv[1]}",
@@ -747,7 +796,13 @@ export async function executeLinkedScriptAndCompare(params: {
   }
   const finishedAt = Date.now();
 
-  const outputs = link.outputFiles.map((rel) => snapshotArtifact(workDir, rel));
+  const backupId = recordExternalPaperBackup({
+    paperDir: params.paperDir,
+    reason: `脚本运行覆盖前备份: ${link.label} (${link.scriptRelPath})`,
+    snapshots: preRunPaperSnapshots,
+  });
+
+  const outputs = resolvedOutputs.map((o) => snapshotArtifactResolved(o.absPath, o.rawSpec));
   const comparisons = outputs.map((curr) => compareArtifactSnapshots(prevSnapshots.get(curr.relPath), curr));
 
   const runRecord: ScriptRunRecord = {
@@ -763,6 +818,7 @@ export async function executeLinkedScriptAndCompare(params: {
     inputHashes,
     outputs,
     comparisons,
+    ...(backupId ? { backupId } : {}),
     stdoutTail: stdout.slice(-2000),
     stderrTail: stderr.slice(-2000),
   };
@@ -786,4 +842,48 @@ export async function executeLinkedScriptAndCompare(params: {
   });
 
   return { ok: true, run: runRecord, link: updatedLink };
+}
+
+export function evaluateScriptLineageStaleness(
+  paperDir: string,
+  codeDir?: string,
+): Record<string, { isStale: boolean; reasons: string[] }> {
+  const store = loadScriptLineageStore(paperDir);
+  const out: Record<string, { isStale: boolean; reasons: string[] }> = {};
+  for (const link of store.links) {
+    const reasons: string[] = [];
+    const sBase = link.scriptScope === "code" ? codeDir : paperDir;
+    if (!sBase) {
+      reasons.push("缺少关联代码目录 (codeDir)");
+    } else {
+      try {
+        const sAbs = resolveUnder(sBase, link.scriptRelPath);
+        if (!existsSync(sAbs) || !statSync(sAbs).isFile()) {
+          reasons.push(`脚本文件缺失: ${link.scriptRelPath}`);
+        } else if (link.lastRun?.scriptSha256) {
+          const curSha = createHash("sha256").update(readFileSync(sAbs)).digest("hex");
+          if (curSha !== link.lastRun.scriptSha256) reasons.push("脚本源码自上次运行后已修改");
+        }
+      } catch {
+        reasons.push(`脚本路径不可访问: ${link.scriptRelPath}`);
+      }
+    }
+    if (link.lastRun?.inputHashes) {
+      const workScope: "paper" | "code" = link.workingDirScope === "code" && codeDir ? "code" : "paper";
+      for (const [inp, prevSha] of Object.entries(link.lastRun.inputHashes)) {
+        try {
+          const resInp = resolveScopedArtifactPath(inp, workScope, paperDir, codeDir);
+          const curSha =
+            existsSync(resInp.absPath) && statSync(resInp.absPath).isFile()
+              ? createHash("sha256").update(readFileSync(resInp.absPath)).digest("hex")
+              : "MISSING";
+          if (curSha !== prevSha) reasons.push(`输入数据 ${inp} 已更新`);
+        } catch {
+          reasons.push(`输入数据 ${inp} 无法读取`);
+        }
+      }
+    }
+    out[link.linkId] = { isStale: reasons.length > 0, reasons };
+  }
+  return out;
 }

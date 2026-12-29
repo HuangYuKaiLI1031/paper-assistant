@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { IllustratorRegionHitReport } from "../tools/illustratorBridge.js";
 import { figureOperations, validateScript } from "../tools/figureOperations.js";
 import { z } from "zod";
+import { extractJsonObjectFromLlm } from "../lib/jsonExtract.js";
 import { AppError, inside, withFileLocks, writeJson } from "../lib/files.js";
 import os from "node:os";
 import path from "node:path";
@@ -22,19 +23,18 @@ import {
   compactLatexForPrompt,
   estimateTokens,
   getCachedPromptResult,
+  getRawSessionLedgerCounts,
   getSessionLedgerSnapshot,
   makePromptCacheKey,
   recordSessionTurn,
   recordTokenUsage,
+  seedSessionLedgerIfEmpty,
   setCachedPromptResult,
   shouldRotateRoleSession,
   TaskTier,
 } from "./tokenOptimizer.js";
 
 export { writingContext } from "./writingContext.js";
-export function buildPaperStyleGuidancePrompt(paperDir?: string) {
-  return writingContext(paperDir, false).styleGuide;
-}
 export function buildReviewGuidancePrompt(paperDir?: string) {
   return writingContext(paperDir, true).styleGuide;
 }
@@ -55,14 +55,6 @@ export interface AgentModelInfo {
 export interface AgentModelsCatalog {
   agent: string;
   models: AgentModelInfo[];
-}
-
-export interface OrcaBotInfo {
-  id: string;
-  name: string;
-  agent: string;
-  paused?: boolean;
-  specialty?: string;
 }
 
 export interface OrcaAgentSession {
@@ -114,6 +106,8 @@ interface RolePoolEntry {
   modelLabel: string;
   workspaceId?: string;
   createdAt: number;
+  turnCount?: number;
+  totalPromptChars?: number;
 }
 
 const STORE_DIR = path.join(os.homedir(), ".paper-assistant");
@@ -170,10 +164,39 @@ const poolSchema = z.record(
     modelLabel: z.string(),
     workspaceId: z.string().optional(),
     createdAt: z.number(),
+    turnCount: z.number().int().nonnegative().optional(),
+    totalPromptChars: z.number().int().nonnegative().optional(),
   }),
 );
 function loadRolePool(): Record<string, RolePoolEntry> {
-  return readSettings(ROLE_POOL_FILE, poolSchema, {});
+  const loaded = readSettings(ROLE_POOL_FILE, poolSchema, {});
+  for (const entry of Object.values(loaded)) {
+    seedSessionLedgerIfEmpty(entry.sessionId, entry.turnCount, entry.totalPromptChars);
+  }
+  return loaded;
+}
+function syncRolePoolSessionStats(sessionId: string): void {
+  const clean = sessionId.replace(/^orca_session_id:/, "");
+  if (!clean || !existsSync(ROLE_POOL_FILE)) return;
+  try {
+    withFileLocks([ROLE_POOL_FILE], () => {
+      const pool = loadRolePool();
+      let dirty = false;
+      const counts = getRawSessionLedgerCounts(clean);
+      for (const entry of Object.values(pool)) {
+        if (entry.sessionId === clean) {
+          if (entry.turnCount !== counts.turnCount || entry.totalPromptChars !== counts.totalPromptChars) {
+            entry.turnCount = counts.turnCount;
+            entry.totalPromptChars = counts.totalPromptChars;
+            dirty = true;
+          }
+        }
+      }
+      if (dirty) writeJson(ROLE_POOL_FILE, pool);
+    });
+  } catch {
+    // Non-fatal stats persistence
+  }
 }
 
 export function getRolePoolOverview(
@@ -368,7 +391,6 @@ interface TtlCacheSlot<T> {
 
 const installedCache: TtlCacheSlot<InstalledAgent[]> = { expiresAt: 0 };
 const modelsCache: TtlCacheSlot<AgentModelsCatalog[]> = { expiresAt: 0 };
-const botsCache: TtlCacheSlot<OrcaBotInfo[]> = { expiresAt: 0 };
 const sessionsCache: TtlCacheSlot<OrcaAgentSession[]> = { expiresAt: 0 };
 
 function fetchWithTtl<T>(
@@ -414,18 +436,6 @@ export async function listAgentModels(force = false): Promise<AgentModelsCatalog
     try {
       const res = await runOrcaJson(["agent", "models"]);
       return Array.isArray(res.result) ? (res.result as AgentModelsCatalog[]) : [];
-    } catch {
-      return [];
-    }
-  });
-}
-
-export async function listOrcaBots(force = false): Promise<OrcaBotInfo[]> {
-  return fetchWithTtl(botsCache, 60_000, force, async () => {
-    try {
-      const res = await runOrcaJson(["bot", "list"]);
-      const result = (res.result ?? {}) as { bots?: OrcaBotInfo[] };
-      return Array.isArray(result.bots) ? result.bots : [];
     } catch {
       return [];
     }
@@ -996,10 +1006,28 @@ export async function getOrCreateTieredRoleSession(
     const existing = pool[poolKey];
     if (existing) {
       const alive = sessions.find((s) => s.orcaSessionId === existing.sessionId && isSendableChatSession(s));
-      const maxTurns = params.tier === "flash" ? 18 : params.tier === "balanced" ? 14 : 24;
-      const maxChars = params.tier === "flash" ? 24_000 : params.tier === "balanced" ? 38_000 : 95_000;
-      const bloated =
-        params.tier !== "deep" && shouldRotateRoleSession(existing.sessionId, maxTurns, maxChars);
+      // Stateless single-shot tasks (translate/suggest) rotate aggressively to avoid paying accumulated multi-turn context tokens
+      const maxTurns =
+        params.taskRole === "translate"
+          ? 6
+          : params.taskRole === "suggest"
+            ? 5
+            : params.tier === "flash"
+              ? 12
+              : params.tier === "balanced"
+                ? 10
+                : 22;
+      const maxChars =
+        params.taskRole === "translate"
+          ? 14_000
+          : params.taskRole === "suggest"
+            ? 18_000
+            : params.tier === "flash"
+              ? 22_000
+              : params.tier === "balanced"
+                ? 34_000
+                : 95_000;
+      const bloated = shouldRotateRoleSession(existing.sessionId, maxTurns, maxChars);
 
       if (alive && !bloated) {
         return existing;
@@ -1194,6 +1222,7 @@ async function executeLockedTurn(session: LockedSession, params: TurnOptions): P
       session.before = cur;
       session.lastReply = latestText;
       recordSessionTurn(targetSessionId, params.prompt.length + latestText.length);
+      syncRolePoolSessionStats(targetSessionId);
       recordTokenUsage({
         tier: params.tier,
         promptTokens,
@@ -1279,18 +1308,23 @@ export async function translateSelectionWithCheapestAgent(options: {
     };
   }
 
-  // Compact & direct prompt (~40% fewer system tokens)
+  // Compact & direct prompt (avoid repeating cleanText inside options.context for full-sentence translations)
+  const trimmedCtx = (options.context ?? "").trim();
+  const dedupedLongCtx =
+    !isShortTerm && trimmedCtx && trimmedCtx !== cleanText && cleanText.length < 180
+      ? trimmedCtx.replace(cleanText, " […] ").trim().slice(0, 240)
+      : "";
   const prompt = isShortTerm
     ? [
         "作为学术词典，勿调工具，3行内用中文简释该论文词汇：",
         `词：「${cleanText}」`,
-        options.context ? `语境：「${options.context.slice(0, 240)}」` : "",
+        trimmedCtx ? `语境：「${trimmedCtx.slice(0, 220)}」` : "",
         "输出：1) 词性与本句释义；2) 2~3个顶会同义学术词。",
       ]
         .filter(Boolean)
         .join("\n")
     : "勿调工具，直接将以下论文片段译为精准流畅的学术中文（若为中文则译为学术英文），仅输出译文。\n" +
-      (options.context ? "参考语境：" + options.context + "\n" : "") +
+      (dedupedLongCtx ? "参考语境：" + dedupedLongCtx + "\n" : "") +
       "原文：" +
       cleanText;
 
@@ -1347,18 +1381,7 @@ export interface SuggestionResponse {
 }
 
 function parseJsonFromReply(raw: string): Record<string, unknown> | null {
-  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : raw.trim();
-  const firstBrace = candidate.indexOf("{");
-  const lastBrace = candidate.lastIndexOf("}");
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    try {
-      return JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as Record<string, unknown>;
-    } catch {
-      return null;
-    }
-  }
-  return null;
+  return extractJsonObjectFromLlm(raw);
 }
 
 export async function generateContextualSuggestions(
@@ -2220,13 +2243,20 @@ export async function generateBatchAnnotationSuggestions(params: {
       version: a.version,
     })),
   );
+  // Seed reviewContext on this session so subsequent single/batch iterations avoid resending known item excerpts
+  if (turn.sessionId) {
+    const scope = makePromptCacheKey([params.workspaceId, undefined, params.paperDir, turn.agent]);
+    const revState = startReview(turn.sessionId, scope, turn.replyText, false);
+    revState.reviewed(checked.summary, checked.items);
+    revState.commit(turn.replyText);
+  }
   const { replyText: _, ...meta } = turn;
   return { ...checked, ...meta, savedTokens: params.savedByWindowing ?? 0 };
 }
 
 export async function executeIdeationAgentTurn(params: {
   prompt: string;
-  fallbackFullPrompt?: string;
+  fallbackFullPrompt?: string | (() => string);
   preferredSessionId?: string;
   preferredAgent?: string;
   inlineModelSpec?: Partial<TaskRoleModelSpec>;
@@ -2262,11 +2292,15 @@ export async function executeIdeationAgentTurn(params: {
       err instanceof AppError &&
       err.status === 409
     ) {
+      const resolvedFallback =
+        typeof params.fallbackFullPrompt === "function"
+          ? params.fallbackFullPrompt()
+          : params.fallbackFullPrompt;
       return await executeTurnOnSession({
         tier: "deep",
         taskRole: "chat",
         inlineModelSpec: params.inlineModelSpec,
-        prompt: params.fallbackFullPrompt || params.prompt,
+        prompt: resolvedFallback || params.prompt,
         preferredSessionId: "auto",
         preferredAgent: params.preferredAgent,
         workspaceId: params.workspaceId,

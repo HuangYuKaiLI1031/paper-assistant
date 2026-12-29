@@ -14,7 +14,7 @@ export function publishedPmcId(locations: unknown): string | undefined {
   for (const loc of locations as Location[]) {
     if (loc?.is_oa !== true || loc.version !== "publishedVersion") continue;
     const id = loc.landing_page_url?.match(
-      /^https:\/\/(?:pmc\.ncbi\.nlm\.nih\.gov|www\.ncbi\.nlm\.nih\.gov\/pmc)\/articles\/(PMC\d+)\/?$/i,
+      /^https?:\/\/(?:pmc\.ncbi\.nlm\.nih\.gov|www\.ncbi\.nlm\.nih\.gov\/pmc|europepmc\.org)\/articles\/(PMC\d+)\/?$/i,
     )?.[1];
     if (id) return id.toUpperCase();
   }

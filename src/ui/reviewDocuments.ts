@@ -175,27 +175,77 @@ const schema = z.object({
     )
     .max(500),
 });
+function locateExactOrWhitespaceNormalized(docContent: string, needle: string): string | null {
+  if (docContent.includes(needle)) return needle;
+  const parts = needle
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((tok) => tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (parts.length < 2) return null;
+  const re = new RegExp(parts.join("\\s+"), "g");
+  const hits = [...docContent.matchAll(re)];
+  return hits.length === 1 ? hits[0][0] : null;
+}
+
 export function checkReview(parsed: unknown, docs: ReviewDoc[]) {
   const result = schema.safeParse(parsed);
   if (!result.success) throw new AppError(502, "模型返回的审阅 JSON 结构无效，请重新审阅");
   const seen = new Set<string>();
-  return {
-    summary: result.data.summary,
-    items: result.data.items.map((item) => {
-      const source = docs.find(
-        (d) => d.file === item.targetTexFile && d.content.includes(item.originalLatex),
+  const validItems: Array<
+    z.infer<typeof schema>["items"][number] & { version?: string; factWarnings?: string[] }
+  > = [];
+  let firstError: AppError | null = null;
+  let skippedCount = 0;
+
+  for (const item of result.data.items) {
+    if (seen.has(item.id)) {
+      skippedCount++;
+      firstError ??= new AppError(422, "建议含重复 ID 或无法定位的原文，请重新生成");
+      continue;
+    }
+    let matchedOriginal = item.originalLatex;
+    const source = docs.find((d) => {
+      if (d.file !== item.targetTexFile) return false;
+      const found = locateExactOrWhitespaceNormalized(d.content, item.originalLatex);
+      if (!found) return false;
+      matchedOriginal = found;
+      return true;
+    });
+    if (!source) {
+      skippedCount++;
+      firstError ??= new AppError(422, "建议含重复 ID 或无法定位的原文，请重新生成");
+      continue;
+    }
+    const fact = analyzeFactChanges(matchedOriginal, item.proposedLatex);
+    if (fact.structuralError) {
+      skippedCount++;
+      firstError ??= new AppError(
+        422,
+        "审阅建议含未闭合的 TeX 结构（" + fact.structuralError + "），请重新生成",
       );
-      if (!source || seen.has(item.id)) throw new AppError(422, "建议含重复 ID 或无法定位的原文，请重新生成");
-      const fact = analyzeFactChanges(item.originalLatex, item.proposedLatex);
-      if (fact.structuralError) {
-        throw new AppError(422, "审阅建议含未闭合的 TeX 结构（" + fact.structuralError + "），请重新生成");
-      }
-      seen.add(item.id);
-      return {
-        ...item,
-        version: source.version,
-        ...(fact.reasons.length ? { factWarnings: fact.reasons } : {}),
-      };
-    }),
+      continue;
+    }
+    seen.add(item.id);
+    validItems.push({
+      ...item,
+      originalLatex: matchedOriginal,
+      version: source.version,
+      ...(fact.reasons.length ? { factWarnings: fact.reasons } : {}),
+    });
+  }
+
+  if (result.data.items.length > 0 && validItems.length === 0 && firstError) {
+    throw firstError;
+  }
+
+  const summary =
+    skippedCount > 0
+      ? `${result.data.summary}（注：已自动过滤 ${skippedCount} 条无法唯一定位或结构未闭合的建议，保留 ${validItems.length} 条可核验建议）`
+      : result.data.summary;
+
+  return {
+    summary,
+    items: validItems,
   };
 }

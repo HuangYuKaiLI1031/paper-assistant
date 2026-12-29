@@ -178,25 +178,28 @@ export async function ideationRoute({ req, res, url, active, bindSession }: Rout
       tier: "deep",
       runner: async ({ signal, updateMeta }) => {
         try {
+          const hasExisting = Boolean(sessionToReuse && sessionToReuse !== "auto");
           const promptWithHistory = buildIdeationMentorPrompt({
             state: current,
             userMessage,
             targetStage: current.stage,
             journal,
             corpusTitles,
-            hasExistingSession: Boolean(sessionToReuse && sessionToReuse !== "auto"),
-          });
-          const fallbackPromptFull = buildIdeationMentorPrompt({
-            state: current,
-            userMessage,
-            targetStage: current.stage,
-            journal,
-            corpusTitles,
-            hasExistingSession: false,
+            hasExistingSession: hasExisting,
           });
           const turnRes = await executeIdeationAgentTurn({
             prompt: promptWithHistory,
-            fallbackFullPrompt: fallbackPromptFull,
+            fallbackFullPrompt: hasExisting
+              ? () =>
+                  buildIdeationMentorPrompt({
+                    state: current,
+                    userMessage,
+                    targetStage: current.stage,
+                    journal,
+                    corpusTitles,
+                    hasExistingSession: false,
+                  })
+              : undefined,
             preferredSessionId: sessionToReuse,
             preferredAgent,
             inlineModelSpec: inlineModelSpec ?? resolveEffectiveTaskRoleSpec("chat", active.paperDir),

@@ -12,17 +12,6 @@ export interface AcademicGuideCard {
   aiAuditPrompt: string;
 }
 
-export const ANTI_AIGC_CLICHES = [
-  "delve into",
-  "pivotal",
-  "testament to",
-  "underscores",
-  "tapestry",
-  "realm of",
-  "revolutionary",
-  "groundbreaking",
-] as const;
-
 export const ACADEMIC_GUIDE_CARDS: AcademicGuideCard[] = [
   {
     id: "sec-title-keywords",

@@ -201,12 +201,16 @@ $("selTranslateBtn").onclick = async (e) => {
   $("selCardFooter").innerHTML = "";
 
   try {
+    const transVer =
+      snap.pdfFile && /\.pdf$/i.test(snap.pdfFile)
+        ? pdfLayoutMap[snap.pdfFile]?.cacheKey || ""
+        : state.version || "";
     const res = await fetch("/api/ai/translate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         text: snap.text,
-        version: state.version,
+        version: transVer,
         context: snap.context,
         modelSpec: getEffectiveRoleSpec("translate"),
       }),

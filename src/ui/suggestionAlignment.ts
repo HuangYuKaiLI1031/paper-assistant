@@ -155,7 +155,7 @@ function boundedSpan(raw: string, offset: number, unwrap = false): SuggestionAnc
 // macros and markup. Never build an editable span out of joined PDF tokens.
 function* sentences(source: string): Generator<SuggestionAnchor> {
   const end =
-    /(?<!\\)%[^\r\n]*|(?:\r?\n[ \t]*){2,}|\\abstract\*?\s*\{|\\(?:begin|end|(?:sub)*section|chapter|paragraph|label|input|include|keywords?)\*?(?:\[[^\]]*\])?\{[^{}\n]*\}|\\item\b|[。！？][”’"')）\]}]*|[.!?][”’"')\]}]*(?=\s|$|(?<=\})|\\end\b)/g;
+    /(?<!\\)%[^\r\n]*|(?:\r?\n[ \t]*){2,}|\\abstract\*?\s*\{|\\(?:begin|end)\s*\{\s*[^{}\n]+?\s*\}(?:\[[^\]]*\])?|\\(?:(?:sub)*section|chapter|paragraph|label|input|include|keywords?)\*?(?:\[[^\]]*\])?\{[^{}\n]*\}|\\item\b|[。！？][”’"')）\]}]*|[.!?][”’"')\]}]*(?=\s|$|(?<=\})|\\end\b)/g;
   // Chapters are often separate files without document markers. In a complete
   // document, don't treat package settings or macro definitions as prose.
   const body = /^[ \t]*\\begin\{document\}/m.exec(source);
@@ -167,23 +167,26 @@ function* sentences(source: string): Generator<SuggestionAnchor> {
     }
   }
   let start = (end.lastIndex = body?.index ?? 0);
-  let ignoredUntil = "";
+  let ignoredEnv = "";
   function span(until: number) {
     return boundedSpan(source.slice(start, until), start);
   }
   for (const token of source.matchAll(end)) {
     const mark = token[0],
       i = token.index;
-    if (ignoredUntil) {
-      if (mark === ignoredUntil) {
-        ignoredUntil = "";
+    if (ignoredEnv) {
+      const closeMatch = /^\\end\s*\{\s*([^{}\s]+)\s*\}/.exec(mark);
+      if (closeMatch && closeMatch[1] === ignoredEnv) {
+        ignoredEnv = "";
         start = i + mark.length;
       }
       continue;
     }
     const excluded =
-      /^\\begin\{(verbatim\*?|lstlisting|minted|comment|tikzpicture|equation\*?|align\*?)\}$/.exec(mark);
-    if (excluded) ignoredUntil = "\\end{" + excluded[1] + "}";
+      /^\\begin\s*\{\s*(verbatim\*?|lstlisting|minted|comment|tikzpicture|equation\*?|align\*?)\s*\}/.exec(
+        mark,
+      );
+    if (excluded) ignoredEnv = excluded[1];
     const punctuation = /^[。！？.!?]/.test(mark);
     if (
       mark.startsWith(".") &&
@@ -195,10 +198,10 @@ function* sentences(source: string): Generator<SuggestionAnchor> {
     const after = i + mark.length;
     const item = span(punctuation ? after : i);
     if (item) yield item;
-    if (mark === "\\end{document}") return;
+    if (/^\\end\s*\{\s*document\s*\}$/.test(mark)) return;
     start = after;
   }
-  if (ignoredUntil) return;
+  if (ignoredEnv) return;
   const item = span(source.length);
   if (item) yield item;
 }

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { extractJsonObjectFromLlm } from "../lib/jsonExtract.js";
 import { AppError, type Edit, fileVersion, publish, resolveUnder, versionOf } from "../lib/files.js";
 import { getJournalById, loadPaperProjectConfig } from "./configManager.js";
 import { loadPaperIdeationState, renderIdeationOutlineMarkdown } from "./paperIdeation.js";
@@ -383,20 +384,38 @@ export function verifyCrossLingualAcademicFacts(params: {
   };
 }
 
+const termsTtlCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    value: {
+      acronymsAndTerms: string[];
+      labels: string[];
+      citeKeys: string[];
+      styleGuideExcerpt: string;
+    };
+  }
+>();
+
 export function extractManuscriptContextTerms(paperDir: string): {
   acronymsAndTerms: string[];
   labels: string[];
   citeKeys: string[];
   styleGuideExcerpt: string;
 } {
+  if (!paperDir || !existsSync(paperDir)) {
+    return { acronymsAndTerms: [], labels: [], citeKeys: [], styleGuideExcerpt: "" };
+  }
+  const cacheKey = path.resolve(paperDir);
+  const hit = termsTtlCache.get(cacheKey);
+  if (hit && Date.now() < hit.expiresAt) {
+    return hit.value;
+  }
+
   const acronyms = new Set<string>();
   const labels = new Set<string>();
   const citeKeys = new Set<string>();
   let styleGuideExcerpt = "";
-
-  if (!paperDir || !existsSync(paperDir)) {
-    return { acronymsAndTerms: [], labels: [], citeKeys: [], styleGuideExcerpt: "" };
-  }
 
   try {
     const sgAbs = resolveUnder(paperDir, ".paper-assistant/STYLE_GUIDE.md", true);
@@ -437,12 +456,15 @@ export function extractManuscriptContextTerms(paperDir: string): {
     }
   } catch {}
 
-  return {
+  const computed = {
     acronymsAndTerms: [...acronyms].slice(0, 18),
     labels: [...labels].slice(0, 24),
     citeKeys: [...citeKeys].slice(0, 24),
     styleGuideExcerpt,
   };
+  if (termsTtlCache.size > 32) termsTtlCache.clear();
+  termsTtlCache.set(cacheKey, { expiresAt: Date.now() + 5_000, value: computed });
+  return computed;
 }
 
 export function buildChineseAcademicTransformPrompt(params: {
@@ -476,14 +498,17 @@ export function buildChineseAcademicTransformPrompt(params: {
   ];
 
   const customCmd = params.userInstruction?.trim() || "";
+  const hasStyleGuideAlready = Boolean(styleGuide && styleGuide.includes("项目风格指南"));
   const contextLines = [
     styleGuide,
     blueprintBrief,
     terms.acronymsAndTerms.length ? `本稿已定术语与缩写：${terms.acronymsAndTerms.join("；")}` : "",
-    terms.labels.length
+    params.action === "translate_en" && terms.labels.length
       ? `本稿可用标签锚点（仅供匹配已有引用，勿强加）：${terms.labels.slice(0, 14).join(", ")}`
       : "",
-    terms.styleGuideExcerpt ? `项目 STYLE_GUIDE 摘录：\n${terms.styleGuideExcerpt.slice(0, 420)}` : "",
+    !hasStyleGuideAlready && terms.styleGuideExcerpt
+      ? `项目 STYLE_GUIDE 摘录：\n${terms.styleGuideExcerpt.slice(0, 220)}`
+      : "",
     params.enclosingHeading ? `所属章节标题：${params.enclosingHeading}` : "",
     params.context && params.context !== params.text
       ? `相邻上下文参考（仅作衔接依据，勿重复并入输出）：${params.context.slice(0, 520)}`
@@ -551,18 +576,7 @@ export function buildChineseAcademicTransformPrompt(params: {
 }
 
 function parseJsonObject(raw: string): Record<string, unknown> | null {
-  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : raw.trim();
-  const first = candidate.indexOf("{");
-  const last = candidate.lastIndexOf("}");
-  if (first >= 0 && last > first) {
-    try {
-      return JSON.parse(candidate.slice(first, last + 1)) as Record<string, unknown>;
-    } catch {
-      return null;
-    }
-  }
-  return null;
+  return extractJsonObjectFromLlm(raw);
 }
 
 const transformReplySchema = z.object({
@@ -848,32 +862,62 @@ export function parseLatexFileSections(texFile: string, content: string): LatexS
     });
   }
 
-  // 2. Check \section and \subsection
-  const secMatches = [...masked.matchAll(/\\(section|subsection)\*?(?:\[[^\]]*\])?\s*\{([^{}\n]*)\}/g)];
-  for (let i = 0; i < secMatches.length; i++) {
-    const m = secMatches[i];
-    const start = (m.index ?? 0) + m[0].length;
+  // 2. Check \section and \subsection (brace-balanced so nested math/macros like \section{Method: $\ell_1$ Flow} never drop!)
+  const secHeads: Array<{
+    kind: "section" | "subsection";
+    headStart: number;
+    bodyStart: number;
+    title: string;
+  }> = [];
+  for (const hm of masked.matchAll(/\\(section|subsection)\*?(?:\[[^\]]*\])?\s*\{/g)) {
+    const headStart = hm.index ?? 0;
+    const braceOpen = headStart + hm[0].length - 1;
+    let depth = 0;
+    let closeIdx = -1;
+    for (let k = braceOpen; k < masked.length; k++) {
+      if (masked[k] === "\\" && (masked[k + 1] === "{" || masked[k + 1] === "}")) {
+        k++;
+        continue;
+      }
+      if (masked[k] === "{") depth++;
+      else if (masked[k] === "}") {
+        depth--;
+        if (depth === 0) {
+          closeIdx = k;
+          break;
+        }
+      }
+    }
+    if (closeIdx > braceOpen) {
+      secHeads.push({
+        kind: hm[1] === "subsection" ? "subsection" : "section",
+        headStart,
+        bodyStart: closeIdx + 1,
+        title: norm
+          .slice(braceOpen + 1, closeIdx)
+          .replace(/\s+/g, " ")
+          .trim(),
+      });
+    }
+  }
+  for (let i = 0; i < secHeads.length; i++) {
+    const cur = secHeads[i];
+    const start = cur.bodyStart;
     const nextStart =
-      i + 1 < secMatches.length
-        ? (secMatches[i + 1].index ?? norm.length)
+      i + 1 < secHeads.length
+        ? secHeads[i + 1].headStart
         : masked.indexOf("\\end{document}", start) >= 0
           ? masked.indexOf("\\end{document}", start)
           : norm.length;
     const bodySlice = norm.slice(start, nextStart);
     const labelMatch = bodySlice.slice(0, 180).match(/\\label\{([^{}]+)\}/);
-    const kind = m[1] === "subsection" ? "subsection" : "section";
-    const title =
-      norm
-        .slice(m.index ?? 0, start)
-        .match(/\{([^{}\n]*)\}$/)?.[1]
-        ?.trim() || m[2].trim();
     targets.push({
-      id: `${texFile}::L${lineOfOffset(m.index ?? 0)}`,
+      id: `${texFile}::L${lineOfOffset(cur.headStart)}`,
       texFile,
-      kind,
-      title: title || texFile,
+      kind: cur.kind,
+      title: cur.title || texFile,
       ...(labelMatch ? { label: labelMatch[1].trim() } : {}),
-      lineNumber: lineOfOffset(m.index ?? 0),
+      lineNumber: lineOfOffset(cur.headStart),
       hasPlaceholder: PLACEHOLDER_BODY_RE.test(bodySlice),
     });
   }

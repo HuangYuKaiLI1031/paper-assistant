@@ -15,14 +15,19 @@ const {
   compareExternalReferencesWithPaper,
   importSelectedExternalReferences,
 } = await import("./dist/ui/zoteroBridge.js");
-const { inspectXlsxWorkbook, runWorkbookAnalysisPipeline, restoreWorkbookAnalysisFromBackup } =
-  await import("./dist/ui/workbookAnalysis.js");
+const {
+  inspectXlsxWorkbook,
+  runWorkbookAnalysisPipeline,
+  restoreWorkbookAnalysisFromBackup,
+  exportWorkbookSheetToCsv,
+} = await import("./dist/ui/workbookAnalysis.js");
 const {
   discoverResearchScripts,
   saveScriptLink,
   previewScriptExecutionScope,
   executeLinkedScriptAndCompare,
   restoreScriptLineageFromBackup,
+  evaluateScriptLineageStaleness,
 } = await import("./dist/ui/scriptLineage.js");
 const {
   getStudyChecklistState,
@@ -66,7 +71,29 @@ const {
   insertBridgedDraft,
   hasUncommentedChineseInLatex,
 } = await import("./dist/ui/chineseDraftBridge.js");
-const { undoBatchChanges } = await import("./dist/ui/routes/edits.js");
+const { applyChanges, undoBatchChanges } = await import("./dist/ui/routes/edits.js");
+const {
+  listPaperBackups,
+  previewPaperBackupFile,
+  restoreFromPaperBackup,
+  prunePaperBackups,
+  auditWorkspacePools,
+} = await import("./dist/ui/backupManager.js");
+const {
+  bindingFor,
+  loadStore,
+  upsertWorkspace,
+  toggleWorkspaceBoundSession,
+  getWorkspaceSnapshot,
+  saveWorkspaceSnapshot,
+} = await import("./dist/ui/store.js");
+const { initPaperGitRepo, commitPaperVersion, restorePaperFromGitRevision, unstagePaperGitChanges } =
+  await import("./dist/ui/gitVersion.js");
+const { wrapReplacementInHighlightMacro } = await import("./dist/ui/revisionHighlight.js");
+const { maskTex } = await import("./dist/ui/paperTree.js");
+const { buildBibtexEntry } = await import("./dist/lib/citations.js");
+const { extractJsonObjectFromLlm } = await import("./dist/lib/jsonExtract.js");
+const { fileVersion } = await import("./dist/lib/files.js");
 
 async function check(id, title, fn) {
   try {
@@ -1659,6 +1686,545 @@ await check(
     });
     assert(insBelowTex.updatedContent.includes("% [ZH] 消融实验表明去除物理门控后伪影显著上升。"));
     assert.equal(hasUncommentedChineseInLatex(insBelowTex.updatedContent), false);
+  },
+);
+
+// =========================================================================
+// V0.6 Paper <-> Codebase Linkage, File/Data Pools, Backup Center & Full-Asset Git
+// =========================================================================
+await check(
+  "AUDIT-CODE-POOLS-BACKUP-GIT-V06",
+  "论文与项目代码目录关联保留工作区会话与快照、跨目录脚本产物备份与过期追踪、XLSX 转数据池 CSV、文件重命名同步引文、备份中心差异恢复及 Git 图表/中文标签版本管理",
+  async () => {
+    const paperRoot = dir("v06-paper");
+    const codeRootA = dir("v06-code-a");
+    const codeRootB = dir("v06-code-b");
+
+    write(
+      paperRoot,
+      "main.tex",
+      [
+        "\\documentclass{article}",
+        "\\usepackage{graphicx}",
+        "\\graphicspath{{figures/}}",
+        "\\begin{document}",
+        "\\section{Results}",
+        "\\includegraphics{res_plot}",
+        "\\includegraphics{missing_fig}",
+        "\\input{table/tab_main}",
+        "\\end{document}",
+        "",
+      ].join("\n"),
+    );
+    write(paperRoot, "figures/res_plot.svg", "<svg><text>V1-OLD</text></svg>\n");
+    write(paperRoot, "figures/orphan_fig.png", "FAKE_PNG_V1");
+    write(
+      paperRoot,
+      "table/tab_main.tex",
+      "\\begin{tabular}{lc}\\hline Method & Dice \\\\\\hline Baseline & 0.81 \\\\\\hline\\end{tabular}\n",
+    );
+    write(paperRoot, "data/unused_metrics.csv", "Method,Dice\nBaseline,0.81\n");
+
+    // 1. Linking/updating codeDir on same paperDir preserves workspace.id, boundSessionIds, mainTex & UI snapshot
+    const store0 = loadStore(paperRoot);
+    const up1 = upsertWorkspace(store0, {
+      name: "V06 Study",
+      paperDir: paperRoot,
+      mainTex: "main.tex",
+    });
+    const wsId = up1.workspace.id;
+    const toggled = toggleWorkspaceBoundSession(up1.data, wsId, "orca-sess-keep-1", true);
+    saveWorkspaceSnapshot(wsId, { activeFile: "main.tex", activeScope: "paper" }, bindingFor(up1.workspace));
+
+    const up2 = upsertWorkspace(toggled, {
+      id: wsId,
+      name: "V06 Study",
+      paperDir: paperRoot,
+      codeDir: codeRootA,
+    });
+    assert.equal(up2.workspace.id, wsId, "Linking codeDir must preserve workspace.id");
+    assert.deepEqual(up2.workspace.boundSessionIds, ["orca-sess-keep-1"]);
+    assert.equal(up2.workspace.mainTex, "main.tex");
+    const migratedSnap = getWorkspaceSnapshot(wsId, bindingFor(up2.workspace));
+    assert.equal(migratedSnap?.activeFile, "main.tex");
+
+    const up3 = upsertWorkspace(up2.data, {
+      id: wsId,
+      name: "V06 Study",
+      paperDir: paperRoot,
+      codeDir: codeRootB,
+    });
+    assert.equal(up3.workspace.id, wsId, "Switching codeDir on same paperDir must preserve workspace.id");
+    assert.equal(getWorkspaceSnapshot(wsId, bindingFor(up3.workspace))?.activeFile, "main.tex");
+
+    // Switch back to codeRootA for realistic cross-repo experiment pipeline
+    upsertWorkspace(up3.data, {
+      id: wsId,
+      name: "V06 Study",
+      paperDir: paperRoot,
+      codeDir: codeRootA,
+    });
+
+    // 2. Cross-scope Python script in codeDir writing directly to paperDir via PA_PAPER_DIR + pre-run backup + staleness
+    write(codeRootA, "raw/exp.csv", "Method,Dice\nOurs,0.93\n");
+    write(codeRootA, "outputs/unsynced_curve.svg", "<svg><text>CODE-ONLY</text></svg>\n");
+    write(codeRootA, "outputs/orphan_fig.png", "UPDATED_FROM_CODE_REPO");
+    write(
+      codeRootA,
+      "scripts/export_to_paper.py",
+      [
+        "import os, csv",
+        "paper_dir = os.environ['PA_PAPER_DIR']",
+        "code_dir = os.environ['PA_CODE_DIR']",
+        "rows = list(csv.DictReader(open(os.path.join(code_dir, 'raw', 'exp.csv'), encoding='utf-8')))",
+        "dice = rows[0]['Dice']",
+        "os.makedirs(os.path.join(paper_dir, 'figures'), exist_ok=True)",
+        "os.makedirs(os.path.join(paper_dir, 'data'), exist_ok=True)",
+        "open(os.path.join(paper_dir, 'figures', 'res_plot.svg'), 'w', encoding='utf-8').write(f'<svg><text>DICE-{dice}</text></svg>\\n')",
+        "open(os.path.join(paper_dir, 'data', 'synced_exp.csv'), 'w', encoding='utf-8').write(f'Method,Dice\\nOurs,{dice}\\n')",
+        "open(os.path.join(code_dir, 'outputs', 'unsynced_curve.svg'), 'w', encoding='utf-8').write('<svg><text>CODE-ONLY</text></svg>\\n')",
+      ].join("\n"),
+    );
+
+    const discCode = discoverResearchScripts(paperRoot, codeRootA);
+    assert(discCode.some((s) => s.scope === "code" && s.relPath === "scripts/export_to_paper.py"));
+
+    const crossLink = saveScriptLink({
+      paperDir: paperRoot,
+      codeDir: codeRootA,
+      label: "CodeRepo -> Paper Figure & CSV",
+      scriptScope: "code",
+      workingDirScope: "code",
+      scriptRelPath: "scripts/export_to_paper.py",
+      inputFiles: ["code:raw/exp.csv"],
+      outputFiles: [
+        "paper:figures/res_plot.svg",
+        "paper:data/synced_exp.csv",
+        "code:outputs/unsynced_curve.svg",
+      ],
+      linkedLabels: ["fig:res_plot"],
+      randomSeed: "7",
+    });
+
+    const crossRun = await executeLinkedScriptAndCompare({
+      paperDir: paperRoot,
+      codeDir: codeRootA,
+      linkId: crossLink.linkId,
+      explicitUserConfirm: true,
+    });
+    assert.equal(crossRun.run.exitCode, 0);
+    assert(
+      fs.readFileSync(path.join(paperRoot, "figures/res_plot.svg"), "utf8").includes("DICE-0.93"),
+      "Script in codeDir should update paperDir figure via PA_PAPER_DIR",
+    );
+    // Pre-run overwrite of figures/res_plot.svg MUST be recorded in Backup Center!
+    const backupsAfterScript = listPaperBackups(paperRoot);
+    assert(
+      backupsAfterScript.backups.some((b) => b.files.some((f) => f.relPath === "figures/res_plot.svg")),
+      "Overwriting existing paper figure during script run must create a pre-run backup",
+    );
+
+    // Staleness check: fresh immediately after run, stale as soon as codeDir/raw/exp.csv changes
+    const freshState = evaluateScriptLineageStaleness(paperRoot, codeRootA);
+    assert.equal(freshState[crossLink.linkId]?.isStale, false);
+    write(codeRootA, "raw/exp.csv", "Method,Dice\nOurs,0.95\n");
+    const staleState = evaluateScriptLineageStaleness(paperRoot, codeRootA);
+    assert.equal(staleState[crossLink.linkId]?.isStale, true);
+    assert(staleState[crossLink.linkId]?.reasons.some((r) => r.includes("raw/exp.csv")));
+
+    // 3. XLSX in codeDir inspection + exportWorkbookSheetToCsv into paperDir/data/*.csv
+    const codeXlsxBuf = buildZipBuffer({
+      "xl/workbook.xml": `<?xml version="1.0" encoding="UTF-8"?>
+        <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <sheets><sheet name="Ablation" sheetId="1" r:id="rId1"/></sheets>
+        </workbook>`,
+      "xl/_rels/workbook.xml.rels": `<?xml version="1.0" encoding="UTF-8"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+        </Relationships>`,
+      "xl/sharedStrings.xml": `<?xml version="1.0" encoding="UTF-8"?>
+        <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <si><t>Variant</t></si><si><t>PSNR</t></si><si><t>FullModel</t></si><si><t>HiddenDebug</t></si>
+        </sst>`,
+      "xl/worksheets/sheet1.xml": `<?xml version="1.0" encoding="UTF-8"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <sheetData>
+            <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>
+            <row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><v>34.8</v></c></row>
+            <row r="3" hidden="1"><c r="A3" t="s"><v>3</v></c><c r="B3"><v>12.0</v></c></row>
+          </sheetData>
+        </worksheet>`,
+    });
+    fs.mkdirSync(path.join(codeRootA, "results"), { recursive: true });
+    fs.writeFileSync(path.join(codeRootA, "results/ablation.xlsx"), codeXlsxBuf);
+
+    const codeWb = inspectXlsxWorkbook({
+      paperDir: paperRoot,
+      codeDir: codeRootA,
+      scope: "code",
+      fileRelPath: "results/ablation.xlsx",
+    });
+    assert.equal(codeWb.selectedSheet, "Ablation");
+    assert.equal(codeWb.totalDataRows, 2);
+
+    const csvExp1 = exportWorkbookSheetToCsv({
+      paperDir: paperRoot,
+      codeDir: codeRootA,
+      scope: "code",
+      fileRelPath: "results/ablation.xlsx",
+      steps: [{ kind: "exclude_hidden_rows" }],
+      targetCsvRelPath: "data/ablation_clean.csv",
+    });
+    assert.equal(csvExp1.csvRelPath, "data/ablation_clean.csv");
+    assert.equal(csvExp1.rowCount, 1);
+    assert(
+      fs.readFileSync(path.join(paperRoot, "data/ablation_clean.csv"), "utf8").includes("FullModel,34.8"),
+    );
+    assert.throws(
+      () =>
+        exportWorkbookSheetToCsv({
+          paperDir: paperRoot,
+          codeDir: codeRootA,
+          scope: "code",
+          fileRelPath: "results/ablation.xlsx",
+          targetCsvRelPath: "data/ablation_clean.csv",
+          overwrite: false,
+        }),
+      (e) => e?.status === 409,
+    );
+    const csvExp2 = exportWorkbookSheetToCsv({
+      paperDir: paperRoot,
+      codeDir: codeRootA,
+      scope: "code",
+      fileRelPath: "results/ablation.xlsx",
+      targetCsvRelPath: "data/ablation_clean.csv",
+      overwrite: true,
+    });
+    assert.equal(csvExp2.rowCount, 2);
+    assert(Boolean(csvExp2.backupId), "Overwriting exported CSV must record a backupId");
+
+    // 4. Pool Audit (\graphicspath resolution, missing/unreferenced figures, codeDir unsynced candidates) & Backup Restore
+    const poolAudit = auditWorkspacePools(paperRoot, codeRootA);
+    assert(
+      !poolAudit.missingFigures.some((m) => m.ref === "res_plot"),
+      "\\graphicspath{{figures/}} should resolve \\includegraphics{res_plot} to figures/res_plot.svg",
+    );
+    assert(poolAudit.missingFigures.some((m) => m.ref === "missing_fig"));
+    assert(poolAudit.unreferencedFigures.includes("figures/orphan_fig.png"));
+    assert(poolAudit.codeSyncCandidates.some((c) => c.codeRelPath === "outputs/unsynced_curve.svg"));
+    assert(poolAudit.codeSyncCandidates.some((c) => c.codeRelPath === "outputs/orphan_fig.png"));
+
+    // Modify table/tab_main.tex twice via applyChanges, then preview & restore V1 via Backup Center even after V3 drift!
+    const tabAbs = path.join(paperRoot, "table/tab_main.tex");
+    const tabEdit1 = await applyChanges(
+      paperRoot,
+      {
+        path: "table/tab_main.tex",
+        originalLatex: "0.81",
+        replacementLatex: "0.89",
+        version: fileVersion(tabAbs),
+        highlightChange: false,
+        confirmAnchors: true,
+      },
+      false,
+    );
+    await applyChanges(
+      paperRoot,
+      {
+        path: "table/tab_main.tex",
+        originalLatex: "0.89",
+        replacementLatex: "0.94",
+        version: fileVersion(tabAbs),
+        highlightChange: false,
+        confirmAnchors: true,
+      },
+      false,
+    );
+    const tabBakId1 = path.basename(tabEdit1.backupDir);
+    const prevTab = await previewPaperBackupFile(paperRoot, tabBakId1, "table/tab_main.tex");
+    assert.equal(prevTab.kind, "text");
+    assert.equal(prevTab.pool, "table");
+    assert(prevTab.diffPreview.includes("0.81") && prevTab.diffPreview.includes("0.94"));
+
+    const restoredTab = restoreFromPaperBackup(paperRoot, {
+      backupId: tabBakId1,
+      paths: ["table/tab_main.tex"],
+    });
+    assert.deepEqual(restoredTab.restoredFiles, ["table/tab_main.tex"]);
+    assert.deepEqual(restoredTab.driftedFiles, ["table/tab_main.tex"]);
+    assert(Boolean(restoredTab.safetyBackupId), "Backup restore must create a pre-restore safety backup");
+    assert(fs.readFileSync(path.join(paperRoot, "table/tab_main.tex"), "utf8").includes("0.81"));
+
+    const pruned = prunePaperBackups(paperRoot, { keepLatest: 50 });
+    assert.equal(pruned.ok, true);
+
+    // 5. Live HTTP check for /api/file/rename (TeX reference rewrite) & /api/file/sync-pool
+    const freePort = await new Promise((resolve, reject) => {
+      const s = net.createServer();
+      s.listen(0, "127.0.0.1", () => {
+        const p = s.address().port;
+        s.close((err) => (err ? reject(err) : resolve(p)));
+      });
+    });
+    const srvChild = spawn(
+      process.execPath,
+      ["dist/ui/server.js", "--port", String(freePort), "--dir", paperRoot],
+      { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+    );
+    try {
+      const baseUrl = `http://127.0.0.1:${freePort}`;
+      for (let attempt = 0; attempt < 40; attempt++) {
+        try {
+          const h = await fetch(`${baseUrl}/health`);
+          if (h.ok) break;
+        } catch {}
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      const html = await (await fetch(baseUrl)).text();
+      const tok = html.match(/name="pa-token" content="([^"]+)"/)?.[1];
+      assert(tok, "Workbench CSRF token must be present");
+      const baseHeaders = { "Content-Type": "application/json", "x-pa-token": tok };
+      const wsInit = await (await fetch(`${baseUrl}/api/workspaces`, { headers: baseHeaders })).json();
+      const activeWs0 = wsInit.workspaces.find((w) => w.id === wsInit.activeId);
+      const wsUp = await (
+        await fetch(`${baseUrl}/api/workspaces/save`, {
+          method: "POST",
+          headers: {
+            ...baseHeaders,
+            "x-pa-workspace": activeWs0.id,
+            "x-pa-binding": activeWs0.binding,
+          },
+          body: JSON.stringify({
+            id: activeWs0.id,
+            name: "HTTP V06",
+            paperDir: paperRoot,
+            codeDir: codeRootA,
+          }),
+        })
+      ).json();
+      const wsActive = wsUp.workspace;
+      assert(wsActive?.id && wsActive?.binding, `Workspace save failed: ${JSON.stringify(wsUp)}`);
+      const wsHeaders = { ...baseHeaders, "x-pa-workspace": wsActive.id, "x-pa-binding": wsActive.binding };
+
+      // Sync outputs/unsynced_curve.svg from codeDir -> paperDir/figures/unsynced_curve.svg
+      const syncRes = await fetch(`${baseUrl}/api/file/sync-pool`, {
+        method: "POST",
+        headers: wsHeaders,
+        body: JSON.stringify({
+          direction: "code_to_paper",
+          sourcePath: "outputs/unsynced_curve.svg",
+        }),
+      });
+      assert.equal(syncRes.status, 200);
+      const syncJson = await syncRes.json();
+      assert.equal(syncJson.targetPath, "figures/unsynced_curve.svg");
+      assert(fs.existsSync(path.join(paperRoot, "figures/unsynced_curve.svg")));
+
+      // Rename table/tab_main.tex -> table/tab_primary.tex and verify \input{table/tab_main} updates automatically!
+      const renRes = await fetch(`${baseUrl}/api/file/rename`, {
+        method: "POST",
+        headers: wsHeaders,
+        body: JSON.stringify({
+          path: "table/tab_main.tex",
+          newPath: "table/tab_primary.tex",
+          scope: "paper",
+          updateReferences: true,
+        }),
+      });
+      assert.equal(renRes.status, 200);
+      const renJson = await renRes.json();
+      assert(renJson.updatedTexFiles.includes("main.tex"));
+      assert(
+        fs.readFileSync(path.join(paperRoot, "main.tex"), "utf8").includes("\\input{table/tab_primary}"),
+        "Renaming table TeX file must rewrite \\input reference in main.tex",
+      );
+    } finally {
+      try {
+        srvChild.kill();
+      } catch {}
+    }
+
+    // 6. Git Full-Asset Restore (includeAssets), Unicode/Chinese Tag, Code-Repo-Commit trailer & Unstage
+    execFileSync("git", ["init"], { cwd: codeRootA, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "code@example.com"], { cwd: codeRootA, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Code Author"], { cwd: codeRootA, stdio: "ignore" });
+    execFileSync("git", ["add", "."], { cwd: codeRootA, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "code baseline"], { cwd: codeRootA, stdio: "ignore" });
+    const expectedCodeShort = execFileSync("git", ["rev-parse", "--short=10", "HEAD"], {
+      cwd: codeRootA,
+      encoding: "utf8",
+    }).trim();
+
+    await initPaperGitRepo(paperRoot);
+    write(
+      paperRoot,
+      "main.tex",
+      fs.readFileSync(path.join(paperRoot, "main.tex"), "utf8") + "% V1 submission ready\n",
+    );
+    const c1 = await commitPaperVersion({
+      paperDir: paperRoot,
+      codeDir: codeRootA,
+      message: "Initial submission snapshot",
+      tag: "一审投稿-v1",
+    });
+    assert.equal(c1.committed, true);
+    const commitBody1 = execFileSync("git", ["log", "-1", "--format=%B", c1.hash], {
+      cwd: paperRoot,
+      encoding: "utf8",
+    });
+    assert(
+      commitBody1.includes(`Code-Repo-Commit: ${expectedCodeShort}`),
+      "Paper Git commit should record paired Code-Repo-Commit trailer",
+    );
+    const tagsList = execFileSync("git", ["tag", "--list"], { cwd: paperRoot, encoding: "utf8" });
+    assert(tagsList.includes("一审投稿-v1"), "Chinese Git tag must be preserved");
+
+    // Commit v2 modifying TeX + figure + CSV
+    write(
+      paperRoot,
+      "main.tex",
+      fs.readFileSync(path.join(paperRoot, "main.tex"), "utf8") + "% V2 comment\n",
+    );
+    write(paperRoot, "figures/res_plot.svg", "<svg><text>V2-UPDATED-FIG</text></svg>\n");
+    write(paperRoot, "data/ablation_clean.csv", "Variant,PSNR\nV2Model,36.1\n");
+    const c2 = await commitPaperVersion({
+      paperDir: paperRoot,
+      codeDir: codeRootA,
+      message: "Second revision",
+    });
+    assert.equal(c2.committed, true);
+
+    // Default restore (includeAssets omitted/false) restores ONLY .tex/.md/.bib (preserving GIT4 contract)
+    await restorePaperFromGitRevision({ paperDir: paperRoot, revision: c1.hash });
+    assert(!fs.readFileSync(path.join(paperRoot, "main.tex"), "utf8").includes("% V2 comment"));
+    assert(
+      fs.readFileSync(path.join(paperRoot, "figures/res_plot.svg"), "utf8").includes("V2-UPDATED-FIG"),
+      "Default text-only Git restore must leave figures untouched",
+    );
+
+    // Full-asset restore (includeAssets: true) restores figures AND CSV data together with safety backup
+    const fullRest = await restorePaperFromGitRevision({
+      paperDir: paperRoot,
+      revision: c1.hash,
+      includeAssets: true,
+    });
+    assert(fullRest.restoredFiles.includes("figures/res_plot.svg"));
+    assert(fullRest.restoredFiles.includes("data/ablation_clean.csv"));
+    assert(fs.readFileSync(path.join(paperRoot, "figures/res_plot.svg"), "utf8").includes("DICE-0.93"));
+    assert(
+      fs.readFileSync(path.join(paperRoot, "data/ablation_clean.csv"), "utf8").includes("FullModel,34.8"),
+    );
+
+    // Pre-staged file lock cleared cleanly via unstagePaperGitChanges
+    write(paperRoot, "table/tab_primary.tex", "% staged change\n");
+    execFileSync("git", ["add", "table/tab_primary.tex"], { cwd: paperRoot, stdio: "ignore" });
+    const unstaged = await unstagePaperGitChanges(paperRoot);
+    assert.equal(unstaged.ok, true);
+    const c3 = await commitPaperVersion({
+      paperDir: paperRoot,
+      message: "Commit after unstaging external index lock",
+    });
+    assert.equal(c3.committed, true);
+  },
+);
+
+// =========================================================================
+// V0.6 Core Safety & Accuracy Regressions (JSON LaTeX Escape, Comment-Transparent Edits, \parev, BibTeX, Ideation)
+// =========================================================================
+await check(
+  "AUDIT-CORE-SAFETY-REGRESSIONS-V06",
+  "LLM JSON 原始 LaTeX 反斜杠修复、行内注释透明跨度写回、\\parev 尾注释与超链接书签防护、BibTeX 缩写大小写保护及离线构思阶段递进",
+  async () => {
+    // 1. Balanced JSON extractor repairs raw LaTeX backslashes (\frac, \textbf, \beta_1) without corrupting \n or \"
+    const rawLlm =
+      'Here is the suggestion:\n```json\n{"summary":"Improve math clarity","replacement":"We define $\\beta_1 = \\frac{1}{N}$ in \\textbf{Eq.~1}\\nNext line."}\n```';
+    const parsedJson = extractJsonObjectFromLlm(rawLlm);
+    assert(parsedJson, "extractJsonObjectFromLlm must parse raw LaTeX backslashes inside JSON strings");
+    assert(String(parsedJson.replacement).includes("\\beta_1 = \\frac{1}{N}"));
+    assert(String(parsedJson.replacement).includes("\\textbf{Eq.~1}\nNext line."));
+
+    // 2. maskTex preserves content after \% so commands like \input{sec_a} after 95\% are never blanked out
+    const masked = maskTex("Accuracy reaches 95\\% on \\input{sec_a} % real comment \\input{sec_ignored}\n");
+    assert(masked.includes("\\input{sec_a}"));
+    assert(!masked.includes("sec_ignored"));
+
+    // 3. Comment-transparent applyChanges matches across inline % comments while preserving the comment
+    const editDir = dir("v06-comment-edit");
+    write(
+      editDir,
+      "main.tex",
+      [
+        "\\documentclass{article}",
+        "\\begin{document}",
+        "Our method reduces artifacts % reviewer todo: cite phantom study",
+        "across all low-dose scans.",
+        "\\end{document}",
+        "",
+      ].join("\n"),
+    );
+    await applyChanges(
+      editDir,
+      {
+        path: "main.tex",
+        originalLatex: "Our method reduces artifacts\nacross all low-dose scans.",
+        replacementLatex:
+          "Our physics-gated model suppresses streak artifacts\nacross all low-dose CT scans.",
+        version: fileVersion(path.join(editDir, "main.tex")),
+        highlightChange: false,
+      },
+      false,
+    );
+    const afterCommentEdit = fs.readFileSync(path.join(editDir, "main.tex"), "utf8");
+    assert(afterCommentEdit.includes("suppresses streak artifacts"));
+    assert(
+      afterCommentEdit.includes("% reviewer todo: cite phantom study"),
+      "Comment-transparent edit must preserve inline author comments",
+    );
+
+    // 4. \parev highlight wrapper safety: inserts newline after trailing % comments, preserves nested-brace headings, skips outer floats
+    const wrappedTrailingComment = wrapReplacementInHighlightMacro(
+      "Improved PSNR by 1.8 dB. % note on test split",
+      "1",
+    );
+    assert(
+      wrappedTrailingComment.endsWith("\n}"),
+      "Trailing % inside \\parev must be followed by newline before closing brace",
+    );
+
+    const wrappedHeading = wrapReplacementInHighlightMacro(
+      "\\subsection{Adaptive $L_2$ {Gating}}\nAdaptive gating stabilizes edges.",
+      "2",
+    );
+    assert(
+      wrappedHeading.startsWith("\\subsection{Adaptive $L_2$ {Gating}}\n\\parev[R2]{"),
+      "Nested-brace heading must remain intact outside \\parev body wrapper",
+    );
+
+    const outerFloat = "\\begin{table}[t]\n\\centering\n\\begin{tabular}{c}1\\end{tabular}\n\\end{table}";
+    assert.equal(wrapReplacementInHighlightMacro(outerFloat, "1"), outerFloat);
+
+    // 5. BibTeX acronym protection braces {3D}, {U-Net}, {MRI}, {COVID-19} without bracing ordinary Title-Case words
+    const bib = buildBibtexEntry({
+      title: "Unified 3D U-Net for Clinical COVID-19 Brain MRI Reconstruction",
+      authors: "Alice Chen and Bob Wu",
+      year: 2026,
+      venue: "IEEE TMI",
+      doi: "10.1109/tmi.2026.99999",
+    });
+    assert(
+      bib.includes("{3D}") && bib.includes("{U-Net}") && bib.includes("{COVID-19}") && bib.includes("{MRI}"),
+    );
+    assert(bib.includes("Unified {3D}"), "Ordinary Title-Case word 'Unified' must not be needlessly braced");
+
+    // 6. Offline Ideation Coach Turn 1 advances cleanly from Stage 1 -> Stage 2 (no off-by-one skip to Stage 3!)
+    const idRoot = dir("v06-ideation-stage");
+    const initState = loadPaperIdeationState(idRoot);
+    assert.equal(initState.stage, 1);
+    const turn1 = runOfflineIdeationCoachTurn({
+      state: initState,
+      userMessage: "研究低剂量 CT 投影域物理残差扩散重建，目标投稿 IEEE TMI。",
+    });
+    assert.equal(turn1.nextStage, 2, "Stage 1 turn must advance to Stage 2, never skip to Stage 3");
   },
 );
 

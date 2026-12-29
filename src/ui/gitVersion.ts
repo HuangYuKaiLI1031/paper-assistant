@@ -52,6 +52,7 @@ export interface PaperGitOverview {
   relPrefix: string;
   branch: string;
   isDirty: boolean;
+  hasStagedChanges?: boolean;
   dirtyFiles: GitDirtyFile[];
   commits: GitCommitEntry[];
   recommendedBaseRev: string;
@@ -72,16 +73,31 @@ const DEFAULT_LATEX_GITIGNORE = [
   "*.run.xml",
   "*.synctex.gz",
   "*.toc",
+  "*.lof",
+  "*.lot",
   "*.xdv",
   "*.nav",
   "*.snm",
   "*.vrb",
+  "*.idx",
+  "*.ilg",
+  "*.ind",
+  "*.acn",
+  "*.acr",
+  "*.alg",
+  "*.glg",
+  "*.glo",
+  "*.gls",
+  "*.ist",
   "",
-  "# Paper Assistant generated diff outputs",
+  "# Paper Assistant generated diff & archive outputs",
   "paper_diff.*",
   "*_gitdiff.*",
   ".paper-git-tmp/",
   "/tmp/backups/",
+  "/tmp/submission-bundles/",
+  "/tmp/revision-exports/",
+  "/exports/",
   "",
 ].join("\n");
 
@@ -105,7 +121,7 @@ function gitRev(value: string): string {
   return value;
 }
 const ignoredLocal =
-  /(?:^|\/)tmp\/backups(?:\/|$)|(?:^|\/)\.pa-(?:failed-)?[\da-f-]+\.tmp$|(?:^|\/)(?:corpora|\.paper-assistant)(?:\/|$)|(?:^|\/)(?:paper_diff|[^/]+_gitdiff)(?:-\d+)?\./i;
+  /(?:^|\/)tmp\/(?:backups|submission-bundles|revision-exports)(?:\/|$)|(?:^|\/)exports(?:\/|$)|(?:^|\/)\.pa-(?:failed-)?[\da-f-]+\.tmp$|(?:^|\/)(?:corpora|\.paper-assistant)(?:\/|$)|(?:^|\/)(?:paper_diff|[^/]+_gitdiff)(?:-\d+)?\./i;
 async function pendingPaths(root: string, prefix: string, selected?: string[]) {
   const { stdout } = await runGit(root, [
     "status",
@@ -395,6 +411,7 @@ export async function getPaperGitOverview(paperDir: string, maxCommits = 60): Pr
 
   // Parse working tree dirty status (excluding paper_diff.* outputs)
   const dirtyFiles: GitDirtyFile[] = [];
+  let hasStagedChanges = false;
   try {
     const { stdout: stOut } = await runGit(ctx.repoRoot, [
       "status",
@@ -407,6 +424,7 @@ export async function getPaperGitOverview(paperDir: string, maxCommits = 60): Pr
     for (let index = 0; index < records.length; index++) {
       const rawLine = records[index];
       if (!rawLine || rawLine.length < 4) continue;
+      const indexStatus = rawLine[0];
       const st = rawLine.slice(0, 2).trim() || "M";
       if (/[RC]/.test(st)) index++;
       let fileRel = rawLine.slice(3);
@@ -414,6 +432,7 @@ export async function getPaperGitOverview(paperDir: string, maxCommits = 60): Pr
         fileRel = fileRel.slice(ctx.relPrefix.length + 1);
       }
       if (ignoredLocal.test(fileRel)) continue;
+      if (indexStatus !== " " && indexStatus !== "?") hasStagedChanges = true;
       dirtyFiles.push({ status: st, path: fileRel });
     }
   } catch {
@@ -491,6 +510,7 @@ export async function getPaperGitOverview(paperDir: string, maxCommits = 60): Pr
     ...ctx,
     branch,
     isDirty,
+    hasStagedChanges,
     dirtyFiles,
     commits,
     recommendedBaseRev,
@@ -499,8 +519,34 @@ export async function getPaperGitOverview(paperDir: string, maxCommits = 60): Pr
   };
 }
 
+export async function unstagePaperGitChanges(paperDir: string): Promise<{
+  ok: true;
+  overview: PaperGitOverview;
+}> {
+  const ctx = await inspectPaperGitContext(paperDir);
+  if (!ctx.initialized) throw new AppError(400, "当前论文目录尚未初始化 Git 版本库");
+  const pathArgs = ctx.relPrefix ? ["--", ":(literal)" + ctx.relPrefix] : [];
+  const hasHead = await runGit(ctx.repoRoot, ["rev-parse", "--verify", "HEAD"]).then(
+    () => true,
+    () => false,
+  );
+  if (hasHead) {
+    await runGit(ctx.repoRoot, ["reset", "-q", "HEAD", ...pathArgs]);
+  } else {
+    await runGit(ctx.repoRoot, [
+      "rm",
+      "--cached",
+      "-r",
+      "-q",
+      ...(pathArgs.length ? pathArgs : ["--", "."]),
+    ]).catch(() => {});
+  }
+  return { ok: true, overview: await getPaperGitOverview(paperDir) };
+}
+
 export async function commitPaperVersion(params: {
   paperDir: string;
+  codeDir?: string;
   message: string;
   tag?: string;
   autoInitIfMissing?: boolean;
@@ -521,10 +567,20 @@ export async function commitPaperVersion(params: {
     }
   }
 
-  const cleanTag = (params.tag ?? "").trim().replace(/[^a-zA-Z0-9._-]/g, "-");
+  const rawTag = (params.tag ?? "").trim();
+  const cleanTag = rawTag
+    ? rawTag
+        .replace(/[\s~^:?*[\\\x00-\x1f\x7f]+/g, "-")
+        .replace(/\.{2,}/g, "-")
+        .replace(/-{2,}/g, "-")
+        .replace(/^[./-]+|[./-]+$/g, "")
+    : "";
+  if (rawTag && !cleanTag) throw new AppError(400, "无效版本标签");
   if (cleanTag) {
     if (cleanTag.startsWith("-")) throw new AppError(400, "无效版本标签");
-    await runGit(ctx.repoRoot, ["check-ref-format", "refs/tags/" + cleanTag]);
+    await runGit(ctx.repoRoot, ["check-ref-format", "refs/tags/" + cleanTag]).catch(() => {
+      throw new AppError(400, "无效版本标签");
+    });
     if ((await runGit(ctx.repoRoot, ["tag", "--list", cleanTag])).stdout.trim())
       throw new AppError(409, "版本标签已存在，禁止覆盖");
   }
@@ -532,7 +588,15 @@ export async function commitPaperVersion(params: {
   if (!params.files || params.files.includes(".gitignore"))
     ensurePaperGitIgnoreExcludesCorpora(params.paperDir);
   const paths = await pendingPaths(ctx.repoRoot, ctx.relPrefix, params.files);
-  const commitMsg = params.message.trim() || `论文版本快照 (${new Date().toLocaleString("zh-CN")})`;
+  const commitSubject = params.message.trim() || `论文版本快照 (${new Date().toLocaleString("zh-CN")})`;
+  let codeCommitTrailer = "";
+  if (params.codeDir && existsSync(params.codeDir)) {
+    const codeHead = await runGit(params.codeDir, ["rev-parse", "--short=10", "HEAD"]).catch(() => null);
+    if (codeHead?.stdout.trim()) {
+      codeCommitTrailer = `\n\nCode-Repo-Commit: ${codeHead.stdout.trim()}`;
+    }
+  }
+  const commitMsg = commitSubject + codeCommitTrailer;
 
   let committed = false;
   let hash: string | undefined;
@@ -558,7 +622,7 @@ export async function commitPaperVersion(params: {
     committed,
     hash,
     message: committed
-      ? `已保存新版本${cleanTag ? ` [${cleanTag}]` : ""}：${commitMsg}`
+      ? `已保存新版本${cleanTag ? ` [${cleanTag}]` : ""}：${commitSubject}`
       : cleanTag
         ? `当前无新增文件改动，已为最新版本打上标签 [${cleanTag}]`
         : "当前工作区没有未保存的文件改动",
@@ -591,16 +655,40 @@ export async function getPaperGitTextDiff(params: {
   }
 
   const revArgs = target && target !== "WORKTREE" ? [base, target] : [base];
-  const pathArgs = scopePaths.length ? ["--", ...scopePaths] : ["--", "*.tex", "*.bib", "*.md"];
-
-  pathArgs.push(
-    ...["tmp/backups", "corpora", ".paper-assistant"].map((p) => ":(glob,icase,exclude)**/" + p + "/**"),
-  );
+  const excludeArgs = [
+    "tmp/backups",
+    "tmp/submission-bundles",
+    "tmp/revision-exports",
+    "exports",
+    "corpora",
+    ".paper-assistant",
+  ].map((p) => ":(glob,icase,exclude)**/" + p + "/**");
+  const namesPathArgs = scopePaths.length ? ["--", ...scopePaths, ...excludeArgs] : ["--", ...excludeArgs];
+  const diffPathArgs = scopePaths.length
+    ? ["--", ...scopePaths, ...excludeArgs]
+    : [
+        "--",
+        "*.tex",
+        "*.bib",
+        "*.md",
+        "*.csv",
+        "*.tsv",
+        "*.json",
+        "*.svg",
+        "*.sty",
+        "*.cls",
+        "*.bst",
+        "*.tikz",
+        "*.pgf",
+        "*.py",
+        "*.R",
+        ...excludeArgs,
+      ];
   const [{ stdout: namesOut }, { stdout: diffOut }] = await Promise.all([
-    runGit(ctx.repoRoot, ["diff", "--name-only", "-z", ...revArgs, ...pathArgs]).catch(() => ({
+    runGit(ctx.repoRoot, ["diff", "--name-only", "-z", ...revArgs, ...namesPathArgs]).catch(() => ({
       stdout: "",
     })),
-    runGit(ctx.repoRoot, ["diff", "--unified=3", ...revArgs, ...pathArgs]).catch(() => ({
+    runGit(ctx.repoRoot, ["diff", "--unified=3", ...revArgs, ...diffPathArgs]).catch(() => ({
       stdout: "",
     })),
   ]);
@@ -608,7 +696,8 @@ export async function getPaperGitTextDiff(params: {
   const changedFiles = namesOut
     .split("\0")
     .filter(Boolean)
-    .map((p) => (ctx.relPrefix && p.startsWith(ctx.relPrefix + "/") ? p.slice(ctx.relPrefix.length + 1) : p));
+    .map((p) => (ctx.relPrefix && p.startsWith(ctx.relPrefix + "/") ? p.slice(ctx.relPrefix.length + 1) : p))
+    .filter((p) => !ignoredLocal.test(p));
 
   return {
     diffText: diffOut.slice(0, 120_000),
@@ -673,19 +762,22 @@ export async function restorePaperFromGitRevision(params: {
   paperDir: string;
   revision: string;
   filePath?: string;
+  includeAssets?: boolean;
   preview?: boolean;
   planVersion?: string;
 }) {
   const ctx = await inspectPaperGitContext(params.paperDir);
   if (!ctx.initialized) throw new AppError(400, "尚未初始化 Git");
   if (params.filePath) resolveUnder(params.paperDir, params.filePath);
+  const allowAllAssets = params.includeAssets === true || Boolean(params.filePath);
   const blobs = await revisionFiles(
     ctx.repoRoot,
     ctx.relPrefix,
     params.revision,
-    (rel) => /\.(?:tex|md|bib)$/i.test(rel) && (!params.filePath || params.filePath === rel),
+    (rel) =>
+      (allowAllAssets || /\.(?:tex|md|bib)$/i.test(rel)) && (!params.filePath || params.filePath === rel),
   );
-  if (!blobs.length) throw new AppError(404, "该版本没有可恢复的文稿");
+  if (!blobs.length) throw new AppError(404, "该版本没有可恢复的文稿或文件");
   const edits: Edit[] = [],
     restoredFiles: string[] = [];
   for (const { rel, data } of blobs) {
@@ -716,8 +808,24 @@ export async function restorePaperFromGitRevision(params: {
   };
 }
 
+const DIFF_TEX_TREE_EXTS = new Set([
+  ".tex",
+  ".bib",
+  ".bst",
+  ".sty",
+  ".cls",
+  ".def",
+  ".clo",
+  ".tikz",
+  ".pgf",
+  ".cfg",
+  ".bbx",
+  ".cbx",
+  ".lbx",
+]);
+
 function copyWorkingTexTree(srcRoot: string, dstRoot: string): void {
-  const copyExts = new Set([".tex", ".bib", ".bst", ".sty", ".cls", ".def", ".clo"]);
+  const copyExts = DIFF_TEX_TREE_EXTS;
   const walk = (curDir: string) => {
     let entries: string[] = [];
     try {
@@ -764,7 +872,7 @@ async function materializeRevisionTexTree(
   revision: string,
   dstRoot: string,
 ): Promise<string[]> {
-  const copyExts = new Set([".tex", ".bib", ".bst", ".sty", ".cls", ".def", ".clo"]);
+  const copyExts = DIFF_TEX_TREE_EXTS;
   const blobs = await revisionFiles(repoRoot, relPrefix, revision, (r) =>
     copyExts.has(path.posix.extname(r).toLowerCase()),
   );

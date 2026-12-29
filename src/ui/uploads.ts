@@ -39,7 +39,7 @@ export async function readMultipart(req: IncomingMessage, route: string) {
       headers: req.headers,
       preservePath: true,
       defParamCharset: "utf8",
-      limits: { files: 64, fields: 4, fieldSize: 4096, parts: 70, fileSize: MAX_FILE + 1 },
+      limits: { files: 64, fields: 6, fieldSize: 4096, parts: 72, fileSize: MAX_FILE + 1 },
     });
   } catch {
     throw new AppError(400, "上传表单缺少有效边界");
@@ -63,7 +63,7 @@ export async function readMultipart(req: IncomingMessage, route: string) {
     if (
       info.nameTruncated ||
       info.valueTruncated ||
-      !["scope", "subDir", "journalId", "itemId", "track"].includes(key) ||
+      !["scope", "subDir", "overwrite", "journalId", "itemId", "track"].includes(key) ||
       Object.hasOwn(fields, key)
     )
       invalid();

@@ -136,7 +136,9 @@ npm.cmd run workbench -- --dir "$paper"
 | 根据目标期刊审阅，继续追问且减少重复发送 | [审阅](docs/user-guide.md#review) · [模型与用量](docs/user-guide.md#models) |
 | 修改手绘组图，先看效果再决定如何保存 | [插图 → 放大与批注](docs/user-guide.md#figures) |
 | 核对引用、生成三线表、检查缩写 | [学术工具箱](docs/user-guide.md#tools) |
-| 换刊、准备返修稿、回退文件 | [目标期刊与模板](docs/user-guide.md#journal) · [版本与对比](docs/user-guide.md#versions) · [找回备份](docs/user-guide.md#recovery) |
+| 按文件池筛选源稿/插图/表与数据/脚本、池体检、重命名自动同步引用与关联代码库产物同步 | 左侧文件栏「全部/源稿/插图/表/数据/脚本/草稿」·「池体检」·「学术工具箱 → 数据与协作」 |
+| 并排缩略图/行级差异预览并恢复历史备份的插图与三线表，或将 XLSX 工作簿导出至 `data/*.csv` 数据池 | 左侧文件栏「备份恢复」·「学术工具箱 → 数据与协作 → 工作簿 / 脚本」 |
+| 换刊、准备返修稿、连同历史图表恢复 Git 版本 | [目标期刊与模板](docs/user-guide.md#journal) · [版本与对比](docs/user-guide.md#versions) · [找回备份](docs/user-guide.md#recovery) |
 
 ### 数据和写入范围
 

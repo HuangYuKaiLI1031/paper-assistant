@@ -553,6 +553,7 @@ export async function libraryRoute({ req, res, url, active, signal }: RouteConte
       entryTex: body.entryTex ? String(body.entryTex) : undefined,
       tableLatex: String(body.tableLatex),
       unsavedBuffers,
+      persistBinding: body.persistBinding !== false,
       registerBinding: reg,
     });
     sendJson(res, 200, { ok: true, ...plan });

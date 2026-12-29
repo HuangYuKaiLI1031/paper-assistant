@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { extractJsonObjectFromLlm } from "../lib/jsonExtract.js";
 import { texText } from "../lib/citations.js";
+import { buildJournalLatexDocument } from "./templateManager.js";
 import {
   AppError,
   type Edit,
@@ -465,71 +467,88 @@ export function buildIdeationMentorPrompt(params: {
         .slice(-6)
         .map((m) => `[${m.role === "user" ? "作者" : "导师"}]: ${m.text.slice(0, 600)}`);
 
+  // Only emit stage-relevant blueprintPatch example keys to save ~45% schema tokens per turn
+  const patchExample: Record<string, unknown> =
+    activeStage === 1
+      ? {
+          researchTopic: "仅填本轮已明确或更新的字段，未涉及字段省略",
+          bottleneck: "现有方法痛点",
+          candidateDirections: [
+            { title: "候选方向名", feasibility: "高/中", novelty: "高/中", summary: "切入逻辑" },
+          ],
+          selectedDirection: "已选定的研究方向",
+        }
+      : activeStage === 2
+        ? {
+            priorAssumption: "前人隐含旧假设 (Old Bit)",
+            bitFlip: "本文翻转机制 (Our Flip)",
+            onePing: "一句话无行话核心洞察 (One Ping)",
+            titleCandidates: ["候选标题1", "候选标题2"],
+            selectedTitle: "当前首选标题",
+          }
+        : activeStage === 3
+          ? {
+              contributions: [
+                { claim: "可证伪贡献点", sectionRef: "sec:method", verification: "对应验证实验/消融" },
+              ],
+              decisiveAblation: "剥离混杂因素的决定性消融实验设计",
+              riskAndFallback: "头号实验风险与退路方案",
+            }
+          : activeStage === 4
+            ? {
+                backboneFigures: [
+                  {
+                    label: "fig:overview",
+                    kind: "figure",
+                    visualType: "方法总览架构图 / Booktabs三线表 / 消融曲线",
+                    takeaway: "该图表承载的一句话核心结论",
+                    status: "planned",
+                  },
+                ],
+              }
+            : {
+                outlineSections: [
+                  {
+                    file: "sections/intro.tex",
+                    title: "Introduction",
+                    label: "sec:intro",
+                    moves: [{ role: "gap", gist: "本段核心段意", anchorRef: "fig:overview" }],
+                  },
+                ],
+              };
+
+  const personaLines = params.hasExistingSession
+    ? [
+        "继续论文构思导师会话（勿调工具，禁造假实验数值/虚构文献，沿用首轮刊会与学术准则，回复 150–320 字中文）。",
+      ]
+    : [
+        "你是资深学术论文构思导师（融合 Uri Alon 选题象限、Stanford CS197 Bit-Flip 假设翻转、Simon Peyton Jones 'One Ping'、DARPA Heilmeier 终考、George Whitesides 图表先行法与 Mensh & Kording C-C-C 大纲法）。",
+        "请勿调用外部写盘命令，通过苏格拉底式多轮对话帮作者在动笔前把写作方向、核心洞察、图表骨架与章节大纲打磨锋利。",
+        "硬性学术准则：1) 严禁编造虚假实验数值、p值或虚构文献；2) 警惕无洞察的模块堆砌，追问隐含假设与无混杂消融；3) 每次回复 150–320 字中文，先确认共识再给方案与 1–2 个关键决策问题。",
+        "",
+        `目标文稿语言: ${params.state.language === "zh" ? "中文学术论文" : "英文学术论文 (English Manuscript)"}`,
+        `目标刊会背景: ${venueInfo}`,
+        params.corpusTitles?.length
+          ? `项目参考库已有文献标题（供定位防撞车参考，勿编造未列细节）:\n- ${params.corpusTitles.slice(0, 6).join("\n- ")}`
+          : "",
+      ];
+
   return [
-    "你是资深学术论文构思导师（融合 Uri Alon 选题象限、Stanford CS197 Bit-Flip 假设翻转、Simon Peyton Jones 'One Ping'、DARPA Heilmeier 终考、George Whitesides 图表先行法与 Mensh & Kording C-C-C 大纲法）。",
-    "请勿调用外部写盘命令，通过苏格拉底式多轮对话帮作者在动笔前把写作方向、核心洞察、图表骨架与章节大纲打磨锋利。",
-    "硬性学术准则：",
-    "1. 严禁编造虚假实验数值、p值、数据集结果或虚构文献引用。",
-    "2. 警惕无洞察的“A模块 + B模块”堆砌，主动追问前人隐含假设为何失效及如何用无混杂消融验证。",
-    "3. 每次回复聚焦当前阶段（150–320字中文），先提炼确认已有共识，再给出具体建设性方案与 1–2 个关键决策问题。",
-    "",
-    `目标文稿语言: ${params.state.language === "zh" ? "中文学术论文" : "英文学术论文 (English Manuscript)"}`,
-    `目标刊会背景: ${venueInfo}`,
-    params.corpusTitles?.length
-      ? `项目参考库已有文献标题（供定位防撞车参考，勿编造未列细节）:\n- ${params.corpusTitles.slice(0, 6).join("\n- ")}`
-      : "",
+    ...personaLines,
     `当前构思阶段: 第 ${activeStage}/5 步 — ${stageMeta.title}（方法论：${stageMeta.framework}；本步目标：${stageMeta.goal}）`,
     Object.keys(bpCompact).length
-      ? `当前已锁定构思蓝图 JSON:\n${JSON.stringify(bpCompact, null, 2)}`
+      ? `当前已锁定构思蓝图 JSON:\n${JSON.stringify(bpCompact)}`
       : "当前构思蓝图尚为空白（首轮构思）。",
     recentTurns.length ? `近期对话上下文:\n${recentTurns.join("\n")}` : "",
     `作者本轮输入:\n「${params.userMessage.trim()}」`,
     "",
+    `阶段推进规则：若作者本轮已回答或确认第 ${activeStage} 步的核心问题，请将 nextStage 设为 ${Math.min(5, activeStage + 1)} 推进到下一步；若仍需追问关键缺失信息则保持 ${activeStage}。`,
     "请严格只输出一个 JSON 对象（不要在 JSON 外附加多余说明），格式如下：",
     JSON.stringify({
-      replyMarkdown:
-        "给作者的自然多轮对话回复（支持简洁 Markdown 要点，含方向评估/建议 + 下一步 1-2 个聚焦问题）",
+      replyMarkdown: "给作者的自然多轮对话回复（简洁 Markdown，含方向评估/建议 + 1-2 个聚焦问题）",
       nextStage: activeStage,
-      suggestedReplies: [
-        "作者可一键点击继续推进的回答选项 1",
-        "回答选项 2（例如选择方案B或进入下一步）",
-        "回答选项 3",
-      ],
-      blueprintPatch: {
-        researchTopic: "仅填本轮已明确或更新的字段，未涉及的字段请省略不要覆盖为空",
-        bottleneck: "现有方法痛点",
-        candidateDirections: [
-          { title: "候选方向名", feasibility: "高/中", novelty: "高/中", summary: "一句话切入逻辑" },
-        ],
-        selectedDirection: "已选定的研究方向",
-        priorAssumption: "前人隐含旧假设 (Old Bit)",
-        bitFlip: "本文翻转机制 (Our Flip)",
-        onePing: "一句话无行话核心洞察 (One Ping)",
-        titleCandidates: ["候选标题1", "候选标题2"],
-        selectedTitle: "当前首选标题",
-        contributions: [
-          { claim: "可证伪贡献点", sectionRef: "sec:method", verification: "对应验证实验/消融" },
-        ],
-        decisiveAblation: "剥离混杂因素的决定性消融实验设计",
-        riskAndFallback: "头号实验风险与退路方案",
-        backboneFigures: [
-          {
-            label: "fig:overview",
-            kind: "figure",
-            visualType: "方法总览架构图 / Booktabs三线表 / 消融曲线",
-            takeaway: "该图表承载的一句话核心结论",
-            status: "planned",
-          },
-        ],
-        outlineSections: [
-          {
-            file: "sections/intro.tex",
-            title: "Introduction",
-            label: "sec:intro",
-            moves: [{ role: "gap", gist: "本段核心段意", anchorRef: "fig:overview" }],
-          },
-        ],
-      },
+      suggestedReplies: ["可一键点击的回答选项 1", "回答选项 2", "回答选项 3"],
+      blueprintPatch: patchExample,
     }),
   ]
     .filter(Boolean)
@@ -537,21 +556,7 @@ export function buildIdeationMentorPrompt(params: {
 }
 
 function extractFirstJsonObject(raw: string): Record<string, unknown> | null {
-  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidates = [fenced?.[1], raw].filter((x): x is string => Boolean(x && x.trim()));
-  for (const cand of candidates) {
-    const start = cand.indexOf("{");
-    const end = cand.lastIndexOf("}");
-    if (start >= 0 && end > start) {
-      try {
-        const parsed = JSON.parse(cand.slice(start, end + 1));
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          return parsed as Record<string, unknown>;
-        }
-      } catch {}
-    }
-  }
-  return null;
+  return extractJsonObjectFromLlm(raw);
 }
 
 export function parseIdeationAgentReply(
@@ -565,8 +570,16 @@ export function parseIdeationAgentReply(
 } {
   const parsed = extractFirstJsonObject(rawReply);
   if (!parsed) {
+    // Salvage replyMarkdown if LLM output truncated mid-JSON so raw broken JSON is never dumped into chat
+    const mdMatch = rawReply.match(/"replyMarkdown"\s*:\s*"((?:\\.|[^"\\])*)/);
+    const salvaged = mdMatch
+      ? mdMatch[1].replace(/\\n/g, "\n").replace(/\\"/g, '"').replace(/\\\\/g, "\\").trim()
+      : rawReply
+          .trim()
+          .replace(/^```(?:json)?\s*/i, "")
+          .replace(/\s*```$/, "");
     return {
-      replyMarkdown: rawReply.trim() || "已收到构思输入，请继续补充或推进下一步。",
+      replyMarkdown: salvaged || "已收到构思输入，请继续补充或推进下一步。",
       nextStage: currentStage,
       suggestedReplies: [
         currentStage < 5 ? `确认当前结论，推进至第 ${currentStage + 1} 步` : "确认大纲，准备生成 LaTeX 骨架",
@@ -593,11 +606,26 @@ export function parseIdeationAgentReply(
     !Array.isArray(parsed.blueprintPatch)
       ? (parsed.blueprintPatch as Record<string, unknown>)
       : {};
+  const DUMMY_PLACEHOLDER_RE =
+    /仅填本轮|未涉及的字段|^(?:现有方法痛点|已选定的研究方向|前人隐含旧假设\s*\(Old Bit\)|本文翻转机制\s*\(Our Flip\)|一句话无行话核心洞察\s*\(One Ping\)|当前首选标题|剥离混杂因素的决定性消融实验设计|头号实验风险与退路方案)$/;
   const nonEmptyPatch: Partial<Record<keyof IdeationBlueprint, unknown>> = {};
   for (const [k, v] of Object.entries(rawPatch)) {
     if (v === undefined || v === null) continue;
-    if (typeof v === "string" && (!v.trim() || /仅填本轮|未涉及的字段/.test(v))) continue;
-    if (Array.isArray(v) && v.length === 0) continue;
+    if (typeof v === "string" && (!v.trim() || DUMMY_PLACEHOLDER_RE.test(v.trim()))) continue;
+    if (Array.isArray(v)) {
+      const cleanedArr = v.filter((item) => {
+        if (typeof item === "string") return Boolean(item.trim()) && !/^候选标题[12]$/.test(item.trim());
+        if (item && typeof item === "object") {
+          const rec = item as Record<string, unknown>;
+          if (rec.title === "候选方向名" || rec.claim === "可证伪贡献点" || rec.gist === "本段核心段意")
+            return false;
+        }
+        return true;
+      });
+      if (cleanedArr.length === 0) continue;
+      nonEmptyPatch[k as keyof IdeationBlueprint] = cleanedArr;
+      continue;
+    }
     nonEmptyPatch[k as keyof IdeationBlueprint] = v;
   }
   return {
@@ -762,8 +790,20 @@ export function runOfflineIdeationCoachTurn(params: {
   const lang = params.state.language;
   const venueLabel = params.journal ? params.journal.shortName : lang === "zh" ? "目标中文期刊" : "目标刊会";
 
+  const explicitJump = text.match(/进入第\s*([2-5])\s*步/);
+  const stageSlotFilled = (s: IdeationStage): boolean => {
+    if (s === 1) return Boolean(bp.researchTopic);
+    if (s === 2) return Boolean(bp.bitFlip || bp.onePing);
+    if (s === 3) return bp.contributions.length > 0;
+    if (s === 4) return bp.backboneFigures.length > 0;
+    return bp.outlineSections.length > 0;
+  };
   const wantsNext = /下一步|确认|继续|进入第\s*[2-5]|生成大纲/i.test(text);
-  const effectiveStage: IdeationStage = wantsNext && stage < 5 ? clampStage(stage + 1, stage) : stage;
+  const effectiveStage: IdeationStage = explicitJump
+    ? clampStage(Number(explicitJump[1]), stage)
+    : wantsNext && stage < 5 && stageSlotFilled(stage)
+      ? clampStage(stage + 1, stage)
+      : stage;
 
   if (effectiveStage === 1) {
     const topic = bp.researchTopic || text.slice(0, 140);
@@ -1152,15 +1192,37 @@ export function scaffoldLatexFromIdeation(params: {
       ? "待定论文标题：基于假设翻转的科研方法研究"
       : "Working Title: Sharpening the Core Research Hypothesis");
 
+  const scaffoldTexText = (raw: string): string => {
+    if (!raw) return "";
+    const stashed: string[] = [];
+    const masked = raw.replace(
+      /\$[^$\n]+\$|\\(?:cite|citep|citet|ref|eqref|cref|emph|textbf|textit|texttt)\*?(?:\[[^\]]*\])?\{[^{}\n]*\}/g,
+      (tok) => {
+        const idx = stashed.length;
+        stashed.push(tok);
+        return `@@PASCFLDTOK${idx}@@`;
+      },
+    );
+    return texText(masked).replace(/@@PASCFLDTOK(\d+)@@/g, (_, idx) => stashed[Number(idx)] ?? "");
+  };
+
   const docClass = zh ? "article" : journal?.texClass || "article";
   const docOpts = zh ? "11pt" : journal?.texClassOptions || "11pt";
   const bibStyle = zh ? "unsrt" : journal?.bibStyle || "unsrt";
   const recommendedEngine: "xelatex" | "pdflatex" = zh ? "xelatex" : "pdflatex";
+  const hasFullWinCjkFonts =
+    process.platform === "win32" &&
+    existsSync("C:/Windows/Fonts/simsun.ttc") &&
+    existsSync("C:/Windows/Fonts/simkai.ttf") &&
+    existsSync("C:/Windows/Fonts/simfang.ttf");
+  const ctexPkg = hasFullWinCjkFonts ? "\\usepackage[UTF8]{ctex}" : "\\usepackage[UTF8,fontset=fandol]{ctex}";
 
   const preambleLines: string[] = [
     `\\documentclass[${docOpts}]{${docClass}}`,
-    ...(zh ? ["\\usepackage[UTF8,fontset=fandol]{ctex}"] : []),
-    "\\usepackage{amsmath,amssymb,graphicx,booktabs,hyperref}",
+    ...(zh ? [ctexPkg] : []),
+    docClass === "acmart"
+      ? "\\usepackage{amsmath,graphicx,booktabs}"
+      : "\\usepackage{amsmath,amssymb,graphicx,booktabs,hyperref}",
     ...(docClass === "article" ? [zh ? "\\geometry{a4paper,margin=2.4cm}" : ""] : []).filter(Boolean),
   ];
   if (docClass === "article" && zh) {
@@ -1181,7 +1243,7 @@ export function scaffoldLatexFromIdeation(params: {
         `% [摘要五步法 · 3.机制] ${bp.bitFlip || bp.onePing || "一句话点明本文提出的核心方法与破局直觉。"}`,
         "% [摘要五步法 · 4.定量结果] 在此填入真实实验基准上的核心指标提升（切勿填写未实测数字）。",
         "% [摘要五步法 · 5.边界启示] 总结方法的适用条件与潜在学术/实际价值。",
-        `${texText(bp.onePing || bp.researchTopic || "本文围绕核心科学问题展开结构化建模与实验验证（请按上方五步提纲替换为正式摘要正文）。")}`,
+        `${scaffoldTexText(bp.onePing || bp.researchTopic || "本文围绕核心科学问题展开结构化建模与实验验证（请按上方五步提纲替换为正式摘要正文）。")}`,
       ].join("\n")
     : [
         `% [Abstract Move 1 - Context] ${bp.researchTopic || "State the concrete domain stakes."}`,
@@ -1189,30 +1251,44 @@ export function scaffoldLatexFromIdeation(params: {
         `% [Abstract Move 3 - Approach] ${bp.bitFlip || bp.onePing || "Here we propose our core mechanism."}`,
         "% [Abstract Move 4 - Principal Results] Insert verified quantitative improvements on your benchmark (never fabricate numbers).",
         "% [Abstract Move 5 - Implication & Scope] State calibrated applicability boundaries.",
-        `${texText(bp.onePing || bp.researchTopic || "We investigate the central research question outlined above (replace with finalized 5-move abstract prose).")}`,
+        `${scaffoldTexText(bp.onePing || bp.researchTopic || "We investigate the central research question outlined above (replace with finalized 5-move abstract prose).")}`,
       ].join("\n");
 
   const inputLines = sections.map((s) => `\\input{${s.file.replace(/\.tex$/i, "")}}`);
-  const mainTex = [
-    "% Generated from Paper Assistant Multi-Turn Ideation Blueprint (.paper-assistant/ideation.json)",
-    ...preambleLines,
-    "",
-    `\\title{${texText(paperTitle)}}`,
-    zh ? "\\author{作者姓名 \\quad 研究机构}" : "\\author{Author Name \\\\ Institution}",
-    "\\date{\\today}",
-    "",
-    "\\begin{document}",
-    ...(journal?.abstractBeforeMaketitle
-      ? ["\\begin{abstract}", abstractScaffold, "\\end{abstract}", "", "\\maketitle"]
-      : ["\\maketitle", "", "\\begin{abstract}", abstractScaffold, "\\end{abstract}"]),
-    "",
-    ...inputLines,
-    "",
-    `\\bibliographystyle{${bibStyle}}`,
-    "\\bibliography{refs}",
-    "\\end{document}",
-    "",
-  ].join("\n");
+  const useVenueBuilder =
+    !zh && journal && ["acmart", "elsarticle", "llncs", "IEEEtran"].includes(journal.texClass);
+  const mainTex = useVenueBuilder
+    ? "% Generated from Paper Assistant Multi-Turn Ideation Blueprint (.paper-assistant/ideation.json)\n" +
+      buildJournalLatexDocument({
+        journal: journal!,
+        title: scaffoldTexText(paperTitle),
+        authorRaw: "Author Name",
+        authors: ["Author Name"],
+        institutions: ["Institution"],
+        abstractText: abstractScaffold,
+        bodyLatex: inputLines.join("\n"),
+        bibFiles: ["refs"],
+      })
+    : [
+        "% Generated from Paper Assistant Multi-Turn Ideation Blueprint (.paper-assistant/ideation.json)",
+        ...preambleLines,
+        "",
+        `\\title{${scaffoldTexText(paperTitle)}}`,
+        zh ? "\\author{作者姓名 \\quad 研究机构}" : "\\author{Author Name \\\\ Institution}",
+        "\\date{\\today}",
+        "",
+        "\\begin{document}",
+        ...(journal?.abstractBeforeMaketitle
+          ? ["\\begin{abstract}", abstractScaffold, "\\end{abstract}", "", "\\maketitle"]
+          : ["\\maketitle", "", "\\begin{abstract}", abstractScaffold, "\\end{abstract}"]),
+        "",
+        ...inputLines,
+        "",
+        `\\bibliographystyle{${bibStyle}}`,
+        "\\bibliography{refs}",
+        "\\end{document}",
+        "",
+      ].join("\n");
 
   const placedArtifacts = new Set<string>();
   const renderArtifactStub = (art: IdeationBackboneArtifact): string => {
@@ -1221,7 +1297,7 @@ export function scaffoldLatexFromIdeation(params: {
       return [
         "\\begin{table}[htbp]",
         "  \\centering",
-        `  \\caption{${texText(art.takeaway || (zh ? "主实验定量结果对比（待填入实测数据）" : "Quantitative comparison (TODO: fill verified numbers)"))}}`,
+        `  \\caption{${scaffoldTexText(art.takeaway || (zh ? "主实验定量结果对比（待填入实测数据）" : "Quantitative comparison (TODO: fill verified numbers)"))}}`,
         `  \\label{${art.label}}`,
         "  \\begin{tabular}{lcc}",
         "    \\toprule",
@@ -1238,8 +1314,8 @@ export function scaffoldLatexFromIdeation(params: {
       "\\begin{figure}[htbp]",
       "  \\centering",
       `  % [TODO: 放入图稿文件后取消下一行注释，如 figures/${art.label.replace(/^fig:/, "")}.pdf]`,
-      `  \\fbox{\\parbox{0.82\\linewidth}{\\centering\\vspace{1.4em}\\textbf{${texText(art.visualType)}}\\\\[0.4em]\\small ${texText(art.takeaway)}\\vspace{1.4em}}}`,
-      `  \\caption{${texText(art.takeaway || art.visualType)}}`,
+      `  \\fbox{\\parbox{0.82\\linewidth}{\\centering\\vspace{1.4em}\\textbf{${scaffoldTexText(art.visualType)}}\\\\[0.4em]\\small ${scaffoldTexText(art.takeaway)}\\vspace{1.4em}}}`,
+      `  \\caption{${scaffoldTexText(art.takeaway || art.visualType)}}`,
       `  \\label{${art.label}}`,
       "\\end{figure}",
     ].join("\n");
@@ -1249,7 +1325,7 @@ export function scaffoldLatexFromIdeation(params: {
   fileMap.set("main.tex", mainTex);
 
   sections.forEach((sec, secIdx) => {
-    const body: string[] = [`\\section{${texText(sec.title)}}\\label{${sec.label}}`, ""];
+    const body: string[] = [`\\section{${scaffoldTexText(sec.title)}}\\label{${sec.label}}`, ""];
     for (const mv of sec.moves) {
       const roleTag = mv.role.toUpperCase();
       body.push(`% [PA-ROLE: ${mv.role}${mv.anchorRef ? ` | anchor: ${mv.anchorRef}` : ""}]`);
@@ -1259,7 +1335,7 @@ export function scaffoldLatexFromIdeation(params: {
           ? `（参见~\\ref{${mv.anchorRef}}）`
           : ` (see~\\ref{${mv.anchorRef}})`
         : "";
-      body.push(`${texText(mv.gist)}${refTail}${zh ? "。" : "."}`);
+      body.push(`${scaffoldTexText(mv.gist)}${refTail}${zh ? "。" : "."}`);
       body.push("");
 
       if (mv.anchorRef) {
@@ -1284,7 +1360,7 @@ export function scaffoldLatexFromIdeation(params: {
             ? `（第~\\ref{${c.sectionRef}} 节）`
             : ` (Section~\\ref{${c.sectionRef}})`
           : "";
-        body.push(`  \\item ${texText(c.claim)}${secPtr}${zh ? "。" : "."}`);
+        body.push(`  \\item ${scaffoldTexText(c.claim)}${secPtr}${zh ? "。" : "."}`);
       }
       body.push("\\end{itemize}", "");
     }

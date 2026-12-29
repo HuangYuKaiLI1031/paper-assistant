@@ -924,7 +924,7 @@ function bindThreeWayInsertionEvents(params) {
     };
   }
 
-  const collectInsertPayload = (previewOnly) => {
+  const collectInsertPayload = (previewOnly, confirmFactWarning = false) => {
     const content = getSelectedContent().trim();
     const contentLang = getContentLang();
     const placement = $("zhInsPlacementSelect")?.value || "append_section";
@@ -959,7 +959,7 @@ function bindThreeWayInsertionEvents(params) {
       cursorOffset: useCursorTex ? zhDraftBridgeState.lastTexCursor.offset : undefined,
       keepZhComment: Boolean($("zhInsKeepZhCommentCheck")?.checked),
       highlightChange: Boolean(cfgState.paperConfig?.revisionHighlight?.markNewEdits),
-      confirmFactWarning: true,
+      confirmFactWarning: Boolean(previewOnly || confirmFactWarning),
       previewOnly,
     };
   };
@@ -1010,13 +1010,34 @@ function bindThreeWayInsertionEvents(params) {
       btn.textContent = "正在安全写入...";
       try {
         if (!(await guardDraft()) || zhDraftBridgeState.runSerial !== runId) return;
-        const payload = collectInsertPayload(false);
-        const res = await fetch("/api/draft/insert", {
+        let payload = collectInsertPayload(false, false);
+        let res = await fetch("/api/draft/insert", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-        const data = await res.json();
+        let data = await res.json();
+        if (res.status === 422 && Array.isArray(data?.details?.warnings) && data.details.warnings.length) {
+          const ok = await reviewDialog({
+            title: "跨语种科研事实与 LaTeX 兼容性核对提醒",
+            note: "系统检测到以下需作者确认的风险项：\n• " + data.details.warnings.join("\n• "),
+            panes: [["待插入内容预览", payload.content]],
+            accept: "已核对无误，确认写入",
+            cancel: "返回修改",
+          });
+          if (!ok) {
+            btn.disabled = false;
+            btn.textContent = origLabel;
+            return;
+          }
+          payload = collectInsertPayload(false, true);
+          res = await fetch("/api/draft/insert", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          data = await res.json();
+        }
         if (!res.ok || !data.ok) throw Error(data.error || "插入失败");
 
         zhDraftBridgeState.lastUndoBackupId = data.backupId || "";
@@ -1030,10 +1051,18 @@ function bindThreeWayInsertionEvents(params) {
         if (ed && data.insertedRange && typeof data.insertedRange.start === "number") {
           ed.focus();
           ed.setSelectionRange(data.insertedRange.start, data.insertedRange.end);
-          const lineIdx = ed.value.slice(0, data.insertedRange.start).split("\n").length - 1;
-          if (Array.isArray(offsets) && offsets[lineIdx] !== undefined) {
-            ed.scrollTop = Math.max(0, offsets[lineIdx] - ed.clientHeight * 0.3);
+          if (/\.tex$/i.test(data.targetFile)) {
+            zhDraftBridgeState.lastTexCursor = {
+              file: data.targetFile,
+              offset: data.insertedRange.end,
+            };
           }
+          const lineIdx = ed.value.slice(0, data.insertedRange.start).split("\n").length - 1;
+          requestAnimationFrame(() => {
+            if (Array.isArray(offsets) && offsets[lineIdx] !== undefined) {
+              ed.scrollTop = Math.max(0, offsets[lineIdx] - ed.clientHeight * 0.3);
+            }
+          });
           if (/\.md$/i.test(data.targetFile) && state.previewMode === "md") {
             $("mdPreview").innerHTML = renderMarkdown(ed.value);
           }

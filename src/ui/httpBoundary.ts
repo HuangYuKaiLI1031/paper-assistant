@@ -438,6 +438,7 @@ const routes: Record<string, z.ZodType> = {
       .min(1)
       .max(2 * 1024 * 1024),
     writeToDisk: flag,
+    persistBinding: flag,
     expectedTargetVersion: fileHash.optional(),
     unsavedBuffers: z.record(relativePath, z.string().max(2 * 1024 * 1024)).optional(),
     registerBinding: z
@@ -735,6 +736,7 @@ const routes: Record<string, z.ZodType> = {
     previewOnly: flag,
   }),
   "/api/p2/workbook/inspect": base.extend({
+    scope: z.enum(["paper", "code"]).optional(),
     fileRelPath: relativePath.regex(/\.xlsx?m?$/i),
     sheetName: z.string().max(200).optional(),
     headerRow: z.number().int().min(1).max(1000).optional(),
@@ -745,6 +747,7 @@ const routes: Record<string, z.ZodType> = {
     previewLimit: z.number().int().min(1).max(500).optional(),
   }),
   "/api/p2/workbook/analyze": base.extend({
+    scope: z.enum(["paper", "code"]).optional(),
     fileRelPath: relativePath.regex(/\.xlsx?m?$/i),
     sheetName: z.string().max(200).optional(),
     headerRow: z.number().int().min(1).max(1000).optional(),
@@ -755,6 +758,18 @@ const routes: Record<string, z.ZodType> = {
     saveRecipe: flag,
     ifUpdatedAt: z.number().int().nonnegative().optional(),
   }),
+  "/api/p2/workbook/export-csv": base.extend({
+    scope: z.enum(["paper", "code"]).optional(),
+    fileRelPath: relativePath.regex(/\.xlsx?m?$/i),
+    sheetName: z.string().max(200).optional(),
+    headerRow: z.number().int().min(1).max(1000).optional(),
+    columnTypeOverrides: z
+      .record(z.string().max(120), z.enum(["auto", "text", "id", "number", "date", "category"]))
+      .optional(),
+    steps: z.array(z.record(z.string(), z.unknown())).max(60).optional(),
+    targetCsvRelPath: relativePath.regex(/\.csv$/i).optional(),
+    overwrite: flag,
+  }),
   "/api/p2/scripts/save": base.extend({
     ifUpdatedAt: z.number().int().nonnegative().optional(),
     linkId: z.string().max(120).optional(),
@@ -762,8 +777,8 @@ const routes: Record<string, z.ZodType> = {
     scriptRelPath: relativePath.optional(),
     scriptScope: z.enum(["paper", "code"]).optional(),
     workingDirScope: z.enum(["paper", "code"]).optional(),
-    inputFiles: z.array(relativePath).max(60).optional(),
-    outputFiles: z.array(relativePath).max(60).optional(),
+    inputFiles: z.array(z.string().trim().min(1).max(4096)).max(60).optional(),
+    outputFiles: z.array(z.string().trim().min(1).max(4096)).max(60).optional(),
     linkedLabels: z.array(z.string().max(120)).max(60).optional(),
     randomSeed: z.string().max(80).optional(),
     deleteLinkId: z.string().max(120).optional(),
@@ -951,9 +966,33 @@ const routes: Record<string, z.ZodType> = {
   }),
   "/api/file/create": file.extend({ content: z.string().optional() }),
   "/api/file/delete": file.extend({ version: fileHash }),
+  "/api/file/rename": file.extend({ newPath: relativePath, updateReferences: flag }),
+  "/api/file/sync-pool": base.extend({
+    direction: z.enum(["code_to_paper", "paper_to_code"]).optional(),
+    sourcePath: relativePath,
+    targetPath: relativePath.optional(),
+    overwrite: flag,
+  }),
   "/api/folder/create": file,
-  "/api/folder/delete": file,
-  "/api/file/upload": base.extend({ files: z.array(upload).min(1).max(64), subDir: z.string().optional() }),
+  "/api/folder/delete": file.extend({ recursive: flag }),
+  "/api/file/upload": base.extend({
+    files: z.array(upload).min(1).max(64),
+    subDir: z.string().optional(),
+    overwrite: z.union([z.boolean(), z.enum(["0", "1", "true", "false"])]).optional(),
+  }),
+  "/api/backups/preview": base.extend({
+    backupId: z.string().regex(/^\d+-[0-9a-f-]+$/i),
+    path: relativePath,
+  }),
+  "/api/backups/restore": base.extend({
+    backupId: z.string().regex(/^\d+-[0-9a-f-]+$/i),
+    paths: z.array(relativePath).max(200).optional(),
+    preview: flag,
+  }),
+  "/api/backups/prune": base.extend({
+    keepLatest: z.number().int().min(5).max(500).optional(),
+    onlyRoutineSaves: flag,
+  }),
   "/api/workspaces/select": base.extend({
     id,
     targetBinding: optionalText,
@@ -980,8 +1019,14 @@ const routes: Record<string, z.ZodType> = {
   "/api/compile": base.extend({ texFile: tex, currentFile: flag }),
   "/api/git/init": commit,
   "/api/git/commit": commit,
+  "/api/git/unstage": base,
   "/api/git/text-diff": base.extend({ baseRev: id, targetRev: optionalText, filePath: optionalText }),
-  "/api/git/restore": base.extend({ ...preview, revision: id, filePath: optionalText }),
+  "/api/git/restore": base.extend({
+    ...preview,
+    revision: id,
+    filePath: optionalText,
+    includeAssets: flag,
+  }),
 };
 const bodies = new WeakMap<IncomingMessage, Record<string, unknown>>();
 

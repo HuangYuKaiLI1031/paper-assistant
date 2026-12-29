@@ -252,7 +252,7 @@ export interface Edit {
   data: string | Buffer | null;
 }
 
-type Publication = Edit | { file: string; before: null; data: Payload };
+type Publication = Edit | { file: string; before: string | null; data: Payload };
 
 /** Publish a fully staged file with create-only semantics, including on FAT/exFAT. */
 export function publishNewFile(staged: string, target: string) {

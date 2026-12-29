@@ -65,23 +65,63 @@ function getDotClass(f) {
   const l = f.toLowerCase();
   if (l.endsWith(".tex") || l.endsWith(".bib") || l.endsWith(".cls") || l.endsWith(".sty")) return "tex";
   if (l.endsWith(".md")) return "md";
-  if (l.endsWith(".pdf")) return "pdf";
-  if (/\.(png|jpg|jpeg|svg|webp|gif|bmp|ai|eps)$/.test(l)) return "img";
+  if (l.endsWith(".pdf") && !isFigureFile(f)) return "pdf";
+  if (isFigureFile(f)) return "img";
   return "";
 }
 
+const EXPLORER_FIG_DIR_RE =
+  /(?:^|\/)(?:fig(?:ure)?s?|supplementary[_-]?fig(?:ure)?s?|supp[_-]?fig(?:ure)?s?|img|images|plots?|assets|graphics|illustrations?)\//i;
+const EXPLORER_TABLE_TEX_RE = /(?:^|\/)tables?\/|(?:^|\/)table[_.\-0-9s]/i;
+
 function isFigureFile(relPath) {
-  const l = String(relPath || "").toLowerCase();
-  if (/\.(png|jpg|jpeg|svg|webp|gif|bmp|ai|eps)$/.test(l)) return true;
-  // PDFs inside figures/ or assets subfolders are vector figures!
-  if (
-    l.endsWith(".pdf") &&
-    (l.startsWith("figures/") || l.includes("/figures/") || l.startsWith("figs/") || l.startsWith("images/"))
-  ) {
-    return true;
+  const norm = String(relPath || "").replace(/\\/g, "/");
+  const l = norm.toLowerCase();
+  if (/\.(png|jpg|jpeg|svg|webp|gif|bmp|ai|eps|tif|tiff)$/.test(l)) return true;
+  if (l.endsWith(".pdf")) {
+    if (EXPLORER_FIG_DIR_RE.test(norm)) return true;
+    const stem = l.slice(0, -4);
+    const hasTex = (state.texFiles || []).some((t) => t.toLowerCase() === stem + ".tex");
+    if (!hasTex) {
+      const assets = state.assetFiles || [];
+      if (
+        assets.some((a) => {
+          const al = a.toLowerCase();
+          return (
+            al === stem + ".ai" || al === stem + ".svg" || al === stem + ".eps" || al === stem + ".plot.json"
+          );
+        })
+      ) {
+        return true;
+      }
+    }
   }
   return false;
 }
+
+function classifyExplorerPool(relPath) {
+  const norm = String(relPath || "").replace(/\\/g, "/");
+  const l = norm.toLowerCase();
+  if (isFigureFile(norm)) return "figure";
+  if (/\.(csv|tsv|xlsx|xlsm|xls|parquet|feather|json)$/.test(l)) return "table_data";
+  if (l.endsWith(".tex") && EXPLORER_TABLE_TEX_RE.test(norm)) return "table_data";
+  if (/\.(py|r|qmd|ipynb|sh|ps1|m)$/.test(l)) return "script";
+  if (/\.(md|txt)$/.test(l)) return "draft";
+  if (/\.(tex|bib|cls|sty|bst|clo|def|tikz|pgf)$/.test(l)) return "manuscript";
+  return "other";
+}
+
+let activePoolFilter = "all";
+document.querySelectorAll("#poolFilterSeg button").forEach((btn) => {
+  btn.onclick = () => {
+    activePoolFilter = btn.dataset.pool || "all";
+    document
+      .querySelectorAll("#poolFilterSeg button")
+      .forEach((b) => b.classList.toggle("active", b === btn));
+    visibleByScope.paper = visibleByScope.code = treePageSize;
+    renderLists();
+  };
+});
 
 function getPreviewableFigureFiles() {
   const all = [...(state.assetFiles || []), ...(state.pdfFiles || [])];
@@ -165,17 +205,30 @@ function renderExplorerTree(containerId, scope, folders, files, emptyHintText) {
   }
 
   const filter = $("treeFilter").value.trim().toLowerCase();
-  const matches = filter ? files.filter((f) => f.toLowerCase().includes(filter)) : files;
-  const matchedFolders = filter ? folders.filter((f) => f.toLowerCase().includes(filter)) : folders;
+  const poolFiltered =
+    activePoolFilter === "all" ? files : files.filter((f) => classifyExplorerPool(f) === activePoolFilter);
+  const matches = filter ? poolFiltered.filter((f) => f.toLowerCase().includes(filter)) : poolFiltered;
+  const matchedFolders =
+    activePoolFilter !== "all"
+      ? []
+      : filter
+        ? folders.filter((f) => f.toLowerCase().includes(filter))
+        : folders;
   const limit = visibleByScope[scope];
   const shown = matches.slice(0, limit);
   const treeRoot = buildHierarchyTree(matchedFolders.slice(0, limit), shown);
   const limited = matches.length > limit || matchedFolders.length > limit;
-  if (limited || filter || limit > treePageSize) {
+  if (limited || filter || activePoolFilter !== "all" || limit > treePageSize) {
     const count = document.createElement("div");
     count.className = "empty-hint";
     count.setAttribute("role", "status");
-    count.textContent = "文件 " + shown.length + " / " + matches.length + (limited ? " · 可按路径筛选" : "");
+    count.textContent =
+      "文件 " +
+      shown.length +
+      " / " +
+      matches.length +
+      (activePoolFilter !== "all" ? " · 已按文件池筛选" : "") +
+      (limited ? " · 可按路径筛选" : "");
     box.append(count);
   }
 
@@ -183,7 +236,7 @@ function renderExplorerTree(containerId, scope, folders, files, emptyHintText) {
     const sortedDirs = [...node.dirs.values()].sort((a, b) => a.name.localeCompare(b.name));
     for (const dirNode of sortedDirs) {
       const dirKey = scope + ":" + dirNode.fullPath;
-      const isOpen = Boolean(filter) || expandedDirSet.has(dirKey);
+      const isOpen = Boolean(filter) || activePoolFilter !== "all" || expandedDirSet.has(dirKey);
       const fileCount = countSubtreeFiles(dirNode);
 
       const row = document.createElement("div");
@@ -224,26 +277,55 @@ function renderExplorerTree(containerId, scope, folders, files, emptyHintText) {
       };
       rightActs.appendChild(addInDirBtn);
 
+      const renDirBtn = document.createElement("button");
+      renDirBtn.type = "button";
+      renDirBtn.className = "tree-hover-act";
+      renDirBtn.dataset.icon = "pen";
+      renDirBtn.setAttribute("aria-label", "重命名目录");
+      renDirBtn.title = "重命名或移动目录 " + dirNode.fullPath;
+      renDirBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        if (typeof openRenameFileModal === "function") openRenameFileModal(dirNode.fullPath, scope, true);
+      };
+      rightActs.appendChild(renDirBtn);
+
       const delDirBtn = document.createElement("button");
       delDirBtn.type = "button";
       delDirBtn.className = "file-del-btn";
       delDirBtn.dataset.icon = "close";
       delDirBtn.setAttribute("aria-label", "删除目录");
-      delDirBtn.title = "删除空文件夹 " + dirNode.fullPath;
+      delDirBtn.title = "删除文件夹 " + dirNode.fullPath;
       delDirBtn.onclick = async (ev) => {
         ev.stopPropagation();
-        if (!window.confirm("确定删除空文件夹 " + dirNode.fullPath + " 吗？")) return;
-        const res = await fetch("/api/folder/delete", {
+        if (!window.confirm("确定删除文件夹 " + dirNode.fullPath + " 吗？")) return;
+        let res = await fetch("/api/folder/delete", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ path: dirNode.fullPath, scope }),
         });
-        const data = await res.json();
+        let data = await res.json();
+        if (res.status === 409 && String(data.error || "").includes("非空")) {
+          if (
+            !window.confirm(
+              "文件夹 " +
+                dirNode.fullPath +
+                " 非空。是否先将其内部所有文件自动备份到备份中心，再递归删除该目录？",
+            )
+          ) {
+            return;
+          }
+          res = await fetch("/api/folder/delete", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path: dirNode.fullPath, scope, recursive: true }),
+          });
+          data = await res.json();
+        }
         if (!res.ok || data.error) {
-          showToast(data.error || "目录非空或删除失败", "err");
+          showToast(data.error || "目录删除失败", "err");
           return;
         }
-        showToast("已删除空文件夹 " + dirNode.fullPath, "ok");
+        showToast("已删除文件夹 " + dirNode.fullPath + (data.backupId ? "（已自动备份）" : ""), "ok");
         await loadInfo(false);
       };
       rightActs.appendChild(delDirBtn);
@@ -271,10 +353,13 @@ function renderExplorerTree(containerId, scope, folders, files, emptyHintText) {
     const sortedFiles = [...node.files].sort((a, b) => a.name.localeCompare(b.name));
     for (const fObj of sortedFiles) {
       const f = fObj.fullPath;
-      const isFig = scope === "paper" && isFigureFile(f);
+      const isFig = isFigureFile(f);
       const isPdfDoc = scope === "paper" && f.toLowerCase().endsWith(".pdf") && !isFig;
       const isSelected =
-        (isFig && state.previewMode === "img" && state.activeImage === f) ||
+        (isFig &&
+          state.previewMode === "img" &&
+          state.activeImage === f &&
+          (state.activeImageScope || "paper") === scope) ||
         (isPdfDoc && state.previewMode === "pdf" && state.activePdf === f) ||
         (state.activeScope === scope && state.activeFile === f);
 
@@ -297,20 +382,35 @@ function renderExplorerTree(containerId, scope, folders, files, emptyHintText) {
       const rightBtns = document.createElement("span");
       rightBtns.style.cssText = "display:inline-flex;align-items:center;gap:2px;flex-shrink:0;";
 
+      if (scope === "code" && ["figure", "table_data"].includes(classifyExplorerPool(f))) {
+        const syncBtn = document.createElement("button");
+        syncBtn.type = "button";
+        syncBtn.className = "tree-hover-act";
+        syncBtn.dataset.icon = "swap";
+        syncBtn.setAttribute("aria-label", "同步入论文目录");
+        syncBtn.title = "将代码工程产物 " + f + " 同步至论文对应文件池（同名覆盖前自动备份）";
+        syncBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          if (typeof syncCodePoolFileToPaper === "function") void syncCodePoolFileToPaper(f);
+        };
+        rightBtns.appendChild(syncBtn);
+      }
+
       if (isFig) {
         const zoomAnnotBtn = document.createElement("button");
         zoomAnnotBtn.type = "button";
         zoomAnnotBtn.className = "tree-hover-act";
         zoomAnnotBtn.dataset.icon = "zoom";
         zoomAnnotBtn.setAttribute("aria-label", "放大与批注");
-        zoomAnnotBtn.title = "全屏放大并在图上圈选批注 " + f;
+        zoomAnnotBtn.title =
+          scope === "paper" ? "全屏放大并在图上圈选批注 " + f : "全屏放大检视代码目录图稿 " + f;
         zoomAnnotBtn.onclick = (ev) => {
           ev.stopPropagation();
           openFigureLightbox(f, scope);
         };
         rightBtns.appendChild(zoomAnnotBtn);
 
-        if (/\.(ai|svg|eps|pdf|png|jpg|jpeg)$/i.test(f)) {
+        if (scope === "paper" && /\.(ai|svg|eps|pdf|png|jpg|jpeg)$/i.test(f)) {
           const aiOpenBtn = document.createElement("button");
           aiOpenBtn.type = "button";
           aiOpenBtn.className = "ai-badge-btn";
@@ -324,13 +424,18 @@ function renderExplorerTree(containerId, scope, folders, files, emptyHintText) {
         }
       }
 
+      const curMain = (cfgState.paperConfig && cfgState.paperConfig.mainTexFile) || "";
+      const isPinnedMain = scope === "paper" && (curMain || state.entryTex) === f;
+      const isFragmentSubPath =
+        /(?:^|\/)(?:sections?|chapters?|tables?|figs?|figures?|supplementary[_-]?figures?|appendix|appendices|macros?)\//i.test(
+          f,
+        ) || /^table[_.\-0-9s]/i.test(fObj.name);
       const isRootMainCandidate =
         scope === "paper" &&
         f.toLowerCase().endsWith(".tex") &&
-        !/(?:^|\/)(?:paper_diff|[^/]+_gitdiff)(?:-\d+)?\.tex$/i.test(f);
+        !/(?:^|\/)(?:paper_diff|[^/]+_gitdiff)(?:-\d+)?\.tex$/i.test(f) &&
+        (isPinnedMain || !f.includes("/") || !isFragmentSubPath);
       if (isRootMainCandidate) {
-        const curMain = (cfgState.paperConfig && cfgState.paperConfig.mainTexFile) || "";
-        const isPinnedMain = (curMain || state.entryTex) === f;
         const pinBtn = document.createElement("button");
         pinBtn.type = "button";
         pinBtn.className = "main-pin-btn" + (isPinnedMain ? " pinned" : "");
@@ -355,6 +460,18 @@ function renderExplorerTree(containerId, scope, folders, files, emptyHintText) {
         };
         rightBtns.appendChild(pinBtn);
       }
+
+      const renBtn = document.createElement("button");
+      renBtn.type = "button";
+      renBtn.className = "tree-hover-act";
+      renBtn.dataset.icon = "pen";
+      renBtn.setAttribute("aria-label", "重命名或移动文件");
+      renBtn.title = "重命名或移动 " + f;
+      renBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        if (typeof openRenameFileModal === "function") openRenameFileModal(f, scope, false);
+      };
+      rightBtns.appendChild(renBtn);
 
       const delBtn = document.createElement("button");
       delBtn.type = "button";
@@ -473,9 +590,24 @@ async function handleAssetOrTextClick(relPath, scope = "paper") {
     await openFigurePreview(relPath, scope, true);
     return;
   }
-  const isArchive = /\.(zip|tar|gz|exe|dll|bin)$/i.test(lower);
+  if (/\.xlsx?m?$/i.test(lower)) {
+    await $("openToolsBtn").onclick();
+    switchToolsTab("p2");
+    switchP2SubTab("workbook");
+    if ($("p2WbScopeSelect")) $("p2WbScopeSelect").value = scope;
+    $("p2WbFileInput").value = relPath;
+    $("p2WbSheetSelect").innerHTML = "";
+    await runP2WorkbookInspect(0);
+    showToast("已在无宏工作簿检视器中打开 " + relPath + "（可一键导出为 CSV 数据池）", "ok", 2600);
+    return;
+  }
+  if (scope === "code" && lower.endsWith(".pdf")) {
+    await openFigurePreview(relPath, scope, true);
+    return;
+  }
+  const isArchive = /\.(zip|tar|gz|7z|rar|exe|dll|bin|npy|npz|pt|pth|ckpt|safetensors|h5)$/i.test(lower);
   if (isArchive) {
-    showToast("二进制归档文件不支持直接文本编辑：" + relPath, "warn");
+    showToast("二进制或权重归档文件不支持直接文本编辑：" + relPath, "warn");
     return;
   }
   await openFile(relPath, scope);

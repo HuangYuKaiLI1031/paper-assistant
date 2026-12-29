@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { AppError, type Edit, publish, resolveUnder, versionOf } from "../../lib/files.js";
-import { trialCompile } from "../paperTree.js";
+import { maskTex, redactTexCommentsWithMap, trialCompile } from "../paperTree.js";
 import type { CompileLatexInput } from "../../tools/compileLatex.js";
 import { loadPaperProjectConfig } from "../configManager.js";
 import { getPaperGitOverview, commitPaperVersion } from "../gitVersion.js";
@@ -25,16 +25,54 @@ type Span = { start: number; end: number; replacement: string; id: string };
 
 function locate(text: string, item: Change, highlight: boolean, round: number) {
   const orig = item.originalLatex.replace(/\r\n/g, "\n");
-  const start = text.indexOf(orig);
-  if (start === -1) throw new AppError(409, "原句已变化，请重新定位");
-  if (text.indexOf(orig, start + 1) >= 0) throw new AppError(409, "原句存在多处匹配，请增加上下文");
+  const masked = maskTex(text);
+
+  // Collect raw matches that are NOT completely inside a %-commented block
+  const activeHits: Array<{ start: number; end: number }> = [];
+  for (let pos = text.indexOf(orig); pos >= 0; pos = text.indexOf(orig, pos + 1)) {
+    const end = pos + orig.length;
+    if (masked.slice(pos, end).trim().length > 0 || !orig.trim()) {
+      activeHits.push({ start: pos, end });
+    }
+  }
+
+  let start = -1;
+  let end = -1;
+  const preservedInlineComments: string[] = [];
+  if (activeHits.length === 1) {
+    start = activeHits[0].start;
+    end = activeHits[0].end;
+  } else if (activeHits.length > 1) {
+    throw new AppError(409, "原句存在多处匹配，请增加上下文");
+  } else {
+    // Fallback: comment-transparent match for multi-line review anchors where inline `%` comments were redacted
+    const mapped = redactTexCommentsWithMap(text);
+    const rStart = mapped.text.indexOf(orig);
+    if (rStart === -1) throw new AppError(409, "原句已变化，请重新定位");
+    if (mapped.text.indexOf(orig, rStart + 1) >= 0) {
+      throw new AppError(409, "原句存在多处匹配，请增加上下文");
+    }
+    start = mapped.rawOffsets[rStart];
+    end = mapped.rawOffsets[rStart + orig.length - 1] + 1;
+    const rawSpan = text.slice(start, end);
+    const commentScanRe =
+      /\\(?:[%\\]|verb\*?([^\w\s]).*?\1|begin\{(verbatim\*?|lstlisting|minted|comment)\}[\s\S]*?\\end\{\2\})|(%[^\r\n]*)/g;
+    for (const cm of rawSpan.matchAll(commentScanRe)) {
+      if (cm[3]) preservedInlineComments.push(cm[3].trim());
+    }
+  }
+
   let replacement = item.replacementLatex.replace(/\r\n/g, "\n");
-  const end = start + orig.length;
   if (
     highlight &&
     !(/\\parev(?:\[[^\]]*\])?\{\s*$/.test(text.slice(0, start)) && /^\s*\}/.test(text.slice(end)))
   ) {
     replacement = wrapReplacementInHighlightMacro(replacement, String(round));
+  }
+  const missingComments = preservedInlineComments.filter((c) => !replacement.includes(c));
+  if (missingComments.length) {
+    const needsTrailingNewline = end < text.length && text[end] !== "\n";
+    replacement = `${replacement} ${missingComments.join("\n")}${needsTrailingNewline ? "\n" : ""}`;
   }
   return { start, end, replacement, id: item.id };
 }

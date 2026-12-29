@@ -49,6 +49,9 @@ interface Candidate {
   arxiv?: string;
   retracted?: boolean;
   sourceProvider: "OpenAlex" | "arXiv";
+  volume?: string;
+  number?: string;
+  pages?: string;
 }
 type BibEntry = ReturnType<typeof parseBibEntries>[number];
 
@@ -71,14 +74,34 @@ function retractionKeys(entry: { doi?: string; title?: string; year?: string | n
 }
 
 function readStoredRetractions(paperDir: string): StoredRetractionRecord[] {
+  const out: StoredRetractionRecord[] = [];
   try {
     const file = resolveUnder(paperDir, ".paper-assistant/bib-retractions.json", true);
-    if (!existsSync(file)) return [];
-    const parsed = JSON.parse(readFileSync(file, "utf8"));
-    return Array.isArray(parsed?.records) ? parsed.records : [];
-  } catch {
-    return [];
-  }
+    if (existsSync(file)) {
+      const parsed = JSON.parse(readFileSync(file, "utf8"));
+      if (Array.isArray(parsed?.records)) out.push(...parsed.records);
+    }
+  } catch {}
+  // Unify with claimEvidence's Crossref/OpenAlex publication-notices.json cache if present
+  try {
+    const noticeFile = resolveUnder(paperDir, ".paper-assistant/publication-notices.json", true);
+    if (existsSync(noticeFile)) {
+      const parsed = JSON.parse(readFileSync(noticeFile, "utf8"));
+      const notices =
+        parsed?.notices && typeof parsed.notices === "object" ? Object.values(parsed.notices) : [];
+      for (const n of notices as Array<Record<string, unknown>>) {
+        if (n && n.status === "retracted") {
+          out.push({
+            doi: typeof n.doi === "string" ? doiId(n.doi) : undefined,
+            titleNorm: typeof n.title === "string" ? normalizeTitle(n.title) : "",
+            source: typeof n.summary === "string" && n.summary ? n.summary : "Crossref/OpenAlex 撤稿通告",
+            recordedAt: typeof n.checkedAt === "number" ? n.checkedAt : 0,
+          });
+        }
+      }
+    }
+  } catch {}
+  return out;
 }
 
 function recordKnownRetraction(paperDir: string, entry: BibEntry, matchedDoi: string, source: string) {
@@ -233,6 +256,7 @@ async function lookup(ent: BibEntry, signal?: AbortSignal) {
     is_retracted?: boolean;
     primary_location?: { source?: { display_name?: string } };
     authorships?: { author?: { display_name?: string }; raw_author_name?: string }[];
+    biblio?: { volume?: string; issue?: string; first_page?: string; last_page?: string };
   };
   async function openalex(query: string) {
     const text = await httpGetText("https://api.openalex.org/works?" + query + "&per-page=5", 12, signal);
@@ -240,6 +264,10 @@ async function lookup(ent: BibEntry, signal?: AbortSignal) {
     if (!Array.isArray(results)) throw new Error("文献服务返回格式无效");
     for (const w of results) {
       if (!w.title) continue;
+      const pages =
+        w.biblio?.first_page && w.biblio?.last_page
+          ? `${w.biblio.first_page}--${w.biblio.last_page}`
+          : w.biblio?.first_page || "";
       candidates.push({
         title: w.title,
         doi: doiId(w.doi),
@@ -249,6 +277,9 @@ async function lookup(ent: BibEntry, signal?: AbortSignal) {
         year: Number(w.publication_year) || 0,
         retracted: w.is_retracted === true,
         sourceProvider: "OpenAlex",
+        ...(w.biblio?.volume ? { volume: w.biblio.volume } : {}),
+        ...(w.biblio?.issue ? { number: w.biblio.issue } : {}),
+        ...(pages ? { pages } : {}),
       });
     }
   }
@@ -418,6 +449,9 @@ async function verify(paperDir: string, entry: BibEntry, signal?: AbortSignal): 
         year: formal.year,
         venue: formal.venue,
         doi: formal.doi,
+        volume: e.fields.volume ? undefined : formal.volume,
+        number: e.fields.number ? undefined : formal.number,
+        pages: e.fields.pages ? undefined : formal.pages,
       });
       return {
         ...hit,
@@ -543,6 +577,14 @@ function mergeEntry(old: BibEntry, candidate: BibEntry) {
   const values = { ...old.rawFields, ...candidate.rawFields };
   if (candidate.fields.journal) delete values.booktitle;
   if (candidate.fields.booktitle) delete values.journal;
+  // Strip stale preprint fields when upgrading a preprint to a formal published DOI entry
+  if (candidate.entryType !== "misc" && candidate.doi) {
+    delete values.eprint;
+    delete values.archiveprefix;
+    delete values.primaryclass;
+    if (values.url && /arxiv\.org/i.test(values.url)) delete values.url;
+    if (values.howpublished && /arxiv/i.test(values.howpublished)) delete values.howpublished;
+  }
   return [
     "@" + candidate.entryType + "{" + old.key + ",",
     ...Object.entries(values).map(([k, v]) => "  " + k + "=" + v + ","),
@@ -588,7 +630,7 @@ export function appendCorpusPaperToBib(params: {
     info.doi && e.doi
       ? e.doi === doiId(info.doi)
       : info.arxivId && e.arxiv
-        ? info.arxivId === e.arxiv
+        ? info.arxivId.replace(/v\d+$/i, "") === e.arxiv.replace(/v\d+$/i, "")
         : normalizeTitle(e.title) === normalizeTitle(info.title) &&
           e.year === String(info.year) &&
           normalizeTitle(e.author.replace(/\s+and\s+/g, "")) === normalizeTitle(info.authors),

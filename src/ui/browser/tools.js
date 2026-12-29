@@ -852,6 +852,30 @@ async function persistUpdatedEntryPreambleIfNeeded(plan) {
   }
 }
 
+const pendingTableBindingsByFile = new Map();
+
+async function flushPendingTableBindingsOnSave(savedPath, savedContent) {
+  const list = pendingTableBindingsByFile.get(savedPath);
+  if (!list || !list.length) return;
+  pendingTableBindingsByFile.delete(savedPath);
+  for (const item of list) {
+    if (item.finalLabel && !savedContent.includes(item.finalLabel)) continue;
+    try {
+      await fetch("/api/tools/table-insert-plan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetTexFile: savedPath,
+          targetTexContent: savedContent,
+          tableLatex: item.tableLatex,
+          persistBinding: true,
+          registerBinding: item.metaToBind,
+        }),
+      });
+    } catch {}
+  }
+}
+
 $("toolTableInsertBtn").onclick = async () => {
   if (boundTableSource && !(await verifyBoundTableFresh(true))) return;
   if (state.activeScope !== "paper" || !/\.tex$/i.test(state.activeFile || "")) {
@@ -861,26 +885,29 @@ $("toolTableInsertBtn").onclick = async () => {
   const txt = $("toolTableLatexOutput").value;
   if (!txt) return;
   const targetTexFile = state.activeFile;
+  const beforeInsertDocText = $("editor").value;
   const metaToBind = lastGeneratedTableMeta;
   const { finalTableLatex, notes } = applySynchronousTableInsertToEditor(txt);
   stopTableFreshnessWatch();
   $("academicToolsModal").classList.remove("open");
 
-  if (metaToBind || !/\\documentclass\b/.test($("editor").value)) {
-    if (metaToBind) notes.push("已绑定数据源追踪");
+  if (metaToBind || !/\\documentclass\b/.test(beforeInsertDocText)) {
+    if (metaToBind) notes.push("保存文稿后自动写入数据源追踪");
     void fetch("/api/tools/table-insert-plan", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         targetTexFile,
-        targetTexContent: "",
+        targetTexContent: beforeInsertDocText,
         tableLatex: finalTableLatex,
+        persistBinding: false,
         ...(metaToBind ? { registerBinding: metaToBind } : {}),
       }),
     })
       .then(async (r) => (r.ok ? r.json() : null))
       .then(async (plan) => {
         if (!plan || !plan.ok) return;
+        let resolvedLatex = finalTableLatex;
         if (
           plan.finalTableLatex &&
           plan.finalTableLatex !== finalTableLatex &&
@@ -893,7 +920,17 @@ $("toolTableInsertBtn").onclick = async () => {
               cur.slice(0, idx) + plan.finalTableLatex + cur.slice(idx + finalTableLatex.length);
             updateLineNumbers();
             updateDirtyState();
+            resolvedLatex = plan.finalTableLatex;
           }
+        }
+        if (metaToBind) {
+          const arr = pendingTableBindingsByFile.get(targetTexFile) || [];
+          arr.push({
+            finalLabel: plan.finalLabel || "",
+            tableLatex: resolvedLatex,
+            metaToBind,
+          });
+          pendingTableBindingsByFile.set(targetTexFile, arr);
         }
         if (await persistUpdatedEntryPreambleIfNeeded(plan)) {
           showToast("主稿 " + plan.entryTexFile + " 导言区已自动补齐所需宏包", "ok", 2600);
@@ -1791,7 +1828,33 @@ function renderPlotOutcome(data) {
   for (const w of data.warnings || []) {
     lines.push("⚠ " + w);
   }
-  stBox.innerHTML = lines.map((l) => "<div>" + escapeHtml(l) + "</div>").join("");
+  stBox.innerHTML =
+    lines.map((l) => "<div>" + escapeHtml(l) + "</div>").join("") +
+    (!data.previewOnly && data.backupId
+      ? '<div style="margin-top:5px;"><button type="button" id="toolPlotUndoBtn" class="mini-btn">↶ 撤销本次覆盖并恢复旧版图稿</button></div>'
+      : "");
+  if (!data.previewOnly && data.backupId && $("toolPlotUndoBtn")) {
+    $("toolPlotUndoBtn").onclick = async () => {
+      const btn = $("toolPlotUndoBtn");
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/tools/plot-undo", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ backupId: data.backupId }),
+        });
+        const out = await res.json();
+        if (!res.ok || !out.ok) throw Error(out.error || "撤销图表写入失败");
+        await loadInfo(false);
+        await refreshSavedPlotsList();
+        stBox.innerHTML = '<div style="color:var(--ok);">✓ 已撤销刚才的图表覆盖并同步回滚数据绑定。</div>';
+        showToast("已恢复旧版图表文件与绑定记录", "ok", 2500);
+      } catch (err) {
+        btn.disabled = false;
+        showToast(String(err.message || err), "err", 4000);
+      }
+    };
+  }
 }
 
 async function executePlotAction(previewOnly, allowOverwrite = false) {

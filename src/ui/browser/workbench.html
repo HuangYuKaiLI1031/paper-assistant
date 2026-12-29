@@ -112,6 +112,20 @@
         <button id="deleteActiveFileBtn" class="danger" title="删除当前选中文件" data-icon="trash" aria-label="删除当前选中文件"></button>
       </div>
       <label class="file-search"><span data-icon="search"></span><input type="search" id="treeFilter" placeholder="搜索文件或路径" aria-label="筛选全部文件与路径"/></label>
+      <div class="pool-filter-bar">
+        <div class="seg-group pool-seg" id="poolFilterSeg" role="group" aria-label="按文件池筛选">
+          <button type="button" data-pool="all" class="active" title="显示全部文件">全部</button>
+          <button type="button" data-pool="manuscript" title="仅显示 LaTeX 源稿、宏包样式与参考文献 (.tex/.cls/.sty/.bib)">源稿</button>
+          <button type="button" data-pool="figure" title="仅显示插图与矢量源稿 (.pdf/.png/.svg/.ai/.eps/.tif)">插图</button>
+          <button type="button" data-pool="table_data" title="仅显示表格片段与数据池 (.csv/.tsv/.xlsx/.json/table*.tex)">表/数据</button>
+          <button type="button" data-pool="script" title="仅显示分析与制图脚本 (.py/.R/.qmd/.ipynb)">脚本</button>
+          <button type="button" data-pool="draft" title="仅显示大纲与审稿笔记 (.md/.txt)">草稿</button>
+        </div>
+        <div class="pool-quick-acts">
+          <button type="button" id="openPoolAuditBtn" class="link-btn" title="检查论文与代码目录的文件池/数据池完整性、孤立图表及代码产物同步">池体检</button>
+          <button type="button" id="openBackupCenterBtn" class="link-btn" title="查看并对比恢复历史自动备份的插图、三线表、数据与文稿">备份恢复</button>
+        </div>
+      </div>
       <div class="sidebar-scroll">
         <div class="section-title" style="display:flex;align-items:center;justify-content:space-between;">
           <span>论文目录</span>
@@ -1100,9 +1114,13 @@
         <input id="uploadSubDir" placeholder="例如：figures" />
       </div>
       <div class="field">
-        <label>选择单个或多个文件（支持 .png, .jpg, .pdf, .eps, .bib, .tex 等）</label>
+        <label>选择单个或多个文件（支持 .png, .jpg, .pdf, .eps, .bib, .tex, .csv, .xlsx 等）</label>
         <input type="file" id="uploadInput" multiple />
       </div>
+      <label style="font-size:12px;color:var(--text-2);display:flex;align-items:center;gap:6px;margin-top:4px;cursor:pointer;">
+        <input type="checkbox" id="uploadOverwriteCheck" style="margin:0;accent-color:var(--accent);" />
+        <span>遇到同名文件时自动备份旧版本后覆盖（默认拒绝覆盖以防误操作）</span>
+      </label>
       <div class="modal-actions">
         <button id="uploadCancelBtn" class="ghost">取消</button>
         <button id="uploadSubmitBtn" class="primary">开始上传</button>
@@ -1205,6 +1223,13 @@
             </label>
           </div>
           <div id="gitDirtyFilesHint" style="font-size:12px;color:var(--muted);margin-bottom:8px;">正在检测工作区改动...</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <label style="font-size:12px;color:var(--text-2);display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="gitIncludeAssetsCheck" style="margin:0;accent-color:var(--accent);" />
+              <span>版本回退时同步恢复插图、CSV 数据表与样式文件（默认仅恢复 .tex/.bib/.md 文稿）</span>
+            </label>
+            <button type="button" id="gitUnstageBtn" class="mini-btn ghost" hidden title="清除 Git 暂存区锁定，保留所有工作区磁盘文件改动不变">重置暂存区</button>
+          </div>
           <div style="display:flex;gap:8px;">
             <input id="gitCommitMsgInput" style="flex:1;min-width:130px;" placeholder="输入本轮修改说明（例如：完成方法章节公式润色 / 回应审稿意见 R2）..." />
             <input id="gitCommitTagInput" style="width:130px;" placeholder="可选标签 如 v2" title="可选 Git Tag 标签名（如 v2、submit-v1）" />
@@ -1366,6 +1391,7 @@
               <button type="button" id="lbSubmitChatAgentBtn" title="查看方案，可预览效果，确认后再保存">先看方案</button>
               <button type="button" id="lbSubmitIllustratorBtn" class="primary" title="按所选方式执行并保存，无需再次确认">直接修改</button>
             </div>
+            <button type="button" id="lbSendToAgentChatBtn" class="mini-btn ghost" style="width:100%;" title="将图上圈选坐标、图注及关联代码目录一并发送给对话 Agent 修改 Python/R/TikZ 绘图脚本（无需 .ai 源稿）">发给 Agent 改绘图脚本 ↗</button>
           </div>
         </aside>
       </div>
@@ -1678,7 +1704,7 @@
             <button type="button" data-ttab="notation" data-icon="review">缩写与符号</button>
             <button type="button" data-ttab="outline" data-icon="target">反向提纲</button>
             <button type="button" data-ttab="evidence" data-icon="pin">论断证据</button>
-            <button type="button" data-ttab="p2" data-icon="sliders">扩展生态 P2</button>
+            <button type="button" data-ttab="p2" data-icon="sliders">数据与协作</button>
           </div>
           <button type="button" id="toolsCloseBtn" class="mini-btn ghost" data-icon="close" title="关闭" aria-label="关闭"></button>
         </div>
@@ -1851,14 +1877,14 @@
       <!-- Tool 7: P2 Extended Research Capabilities (C01 - C08) -->
       <div id="toolPanelP2" style="display:none;flex-direction:column;gap:10px;overflow-y:auto;">
         <div class="seg-group" id="p2SubTabSeg" style="flex-wrap:wrap;">
-          <button type="button" data-p2tab="zotero" class="active">C01 Zotero</button>
-          <button type="button" data-p2tab="workbook">C02 工作簿</button>
-          <button type="button" data-p2tab="scripts">C03 脚本联动</button>
-          <button type="button" data-p2tab="checklist">C04 检查表</button>
-          <button type="button" data-p2tab="collab">C05 合作审阅</button>
-          <button type="button" data-p2tab="chinese">C06 中文/学位</button>
-          <button type="button" data-p2tab="venues">C07 选刊比较</button>
-          <button type="button" data-p2tab="proof">C08 校样归档</button>
+          <button type="button" data-p2tab="zotero" class="active">Zotero 文献</button>
+          <button type="button" data-p2tab="workbook">工作簿</button>
+          <button type="button" data-p2tab="scripts">脚本联动</button>
+          <button type="button" data-p2tab="checklist">报告清单</button>
+          <button type="button" data-p2tab="collab">合作审阅</button>
+          <button type="button" data-p2tab="chinese">中文/学位</button>
+          <button type="button" data-p2tab="venues">选刊比较</button>
+          <button type="button" data-p2tab="proof">校样归档</button>
         </div>
 
         <!-- C01 Zotero -->
@@ -1881,23 +1907,39 @@
         <!-- C02 Workbook -->
         <div id="p2ViewWorkbook" style="display:none;flex-direction:column;gap:8px;">
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            <input id="p2WbFileInput" placeholder="输入项目内工作簿路径（如 data/results.xlsx）" style="flex:1;min-width:200px;" />
-            <select id="p2WbSheetSelect" style="width:150px;"></select>
-            <input id="p2WbHeaderRowInput" type="number" min="1" value="1" style="width:72px;" title="表头行号" />
+            <select id="p2WbScopeSelect" style="width:118px;" title="选择工作簿所在目录">
+              <option value="paper" selected>论文目录</option>
+              <option value="code">关联代码</option>
+            </select>
+            <input id="p2WbFileInput" placeholder="输入项目内工作簿路径（如 Source Data.xlsx）" style="flex:1;min-width:190px;" />
+            <select id="p2WbSheetSelect" style="width:145px;"></select>
+            <input id="p2WbHeaderRowInput" type="number" min="1" value="1" style="width:68px;" title="表头行号" />
             <button type="button" id="p2WbInspectBtn" class="primary">只读解析（不执行宏）</button>
-            <button type="button" id="p2WbAnalyzeBtn">排除隐藏行并记录日志</button>
+            <button type="button" id="p2WbAnalyzeBtn">排除隐藏行并记录</button>
+            <button type="button" id="p2WbExportCsvBtn" title="将当前工作表导出至论文 data/*.csv 数据池，直接用于生成三线表与可复现制图">导出 CSV 入数据池 ↗</button>
           </div>
           <div id="p2WbResultBox" style="display:flex;flex-direction:column;gap:8px;"></div>
         </div>
 
         <!-- C03 Script Lineage -->
         <div id="p2ViewScripts" style="display:none;flex-direction:column;gap:8px;">
-          <div style="display:grid;grid-template-columns:1fr 1.2fr 1fr 1fr 90px auto;gap:5px;">
-            <input id="p2ScriptLabelInput" placeholder="任务名称" />
-            <input id="p2ScriptPathInput" placeholder="脚本路径（.py/.R/.qmd/.ipynb）" />
-            <input id="p2ScriptInputsInput" placeholder="输入文件（逗号隔开）" />
-            <input id="p2ScriptOutputsInput" placeholder="产物文件（逗号隔开）" />
-            <input id="p2ScriptSeedInput" placeholder="种子" />
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <select id="p2ScriptScopeSelect" style="width:128px;" title="脚本所在目录">
+              <option value="paper">脚本在论文库</option>
+              <option value="code">脚本在代码库</option>
+            </select>
+            <select id="p2ScriptWorkDirSelect" style="width:136px;" title="脚本运行工作目录（支持用 paper: 或 code: 前缀跨库声明输入/产物）">
+              <option value="paper">运行于论文库</option>
+              <option value="code">运行于代码库</option>
+            </select>
+            <input id="p2ScriptLabelInput" placeholder="任务名称" style="width:135px;" />
+            <input id="p2ScriptPathInput" placeholder="脚本路径（.py/.R/.qmd/.ipynb）" style="flex:1;min-width:180px;" />
+            <input id="p2ScriptSeedInput" placeholder="随机种子" style="width:86px;" />
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 0.8fr auto;gap:6px;">
+            <input id="p2ScriptInputsInput" placeholder="输入文件（支持 paper:data/a.csv, code:out/b.json）" />
+            <input id="p2ScriptOutputsInput" placeholder="产物文件（支持 paper:figures/fig2.pdf 覆盖前自动备份）" />
+            <input id="p2ScriptLabelsInput" placeholder="关联图表标签（如 fig:main, tab:1）" />
             <button type="button" id="p2ScriptBindBtn" class="primary">关联脚本</button>
           </div>
           <div id="p2ScriptsListBox" style="display:flex;flex-direction:column;gap:6px;"></div>
@@ -2013,6 +2055,81 @@
       </div>
       <input type="search" id="cmdPaletteInput" placeholder="输入命令、工作区模式、工具或项目文件名（↑↓ 选择，Enter 执行）..." aria-label="搜索命令、文件与最近任务" autocomplete="off" />
       <div id="cmdPaletteList" class="cmd-palette-list" role="listbox" aria-label="命令与最近任务结果"></div>
+    </div>
+  </div>
+
+  <!-- Rename / Move File or Folder Modal -->
+  <div id="renameFileModal" class="modal-backdrop" style="z-index:272;">
+    <div class="modal">
+      <h3 id="renameModalTitle">重命名或移动文件</h3>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">
+        范围：<strong id="renameScopeLabel">论文目录</strong> · 原路径：<code id="renameOldPathText"></code>
+      </div>
+      <div class="field">
+        <label for="renameNewPathInput">新相对路径（修改目录前缀即可移动至其他子文件夹）</label>
+        <input id="renameNewPathInput" placeholder="例如：figures/fig1_overview.pdf 或 sections/method.tex" />
+      </div>
+      <label id="renameUpdateRefsWrap" style="font-size:12px;color:var(--text-2);display:flex;align-items:center;gap:6px;margin-top:4px;cursor:pointer;">
+        <input type="checkbox" id="renameUpdateRefsCheck" checked style="margin:0;accent-color:var(--accent);" />
+        <span>自动同步更新 LaTeX 中的 <code>\input</code> / <code>\includegraphics</code> / <code>\bibliography</code> 及数据绑定路径</span>
+      </label>
+      <div class="modal-actions">
+        <button type="button" id="renameCancelBtn" class="ghost">取消</button>
+        <button type="button" id="renameConfirmBtn" class="primary">备份并确认改名</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Backup Recovery & File/Data Pool Management Center Modal -->
+  <div id="backupCenterModal" class="modal-backdrop" style="z-index:270;">
+    <div class="modal hub-modal" style="width:940px;max-width:96vw;max-height:89vh;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <h3 style="margin:0;" data-icon="history">备份恢复与文件/数据池中心</h3>
+          <div class="seg-group" id="backupTabSeg">
+            <button type="button" data-bktab="backups" class="active">历史修改备份（插图/表格/文稿）</button>
+            <button type="button" data-bktab="pools">文件池/数据池体检与代码同步</button>
+          </div>
+        </div>
+        <button type="button" id="backupCloseBtn" class="mini-btn ghost" data-icon="close" title="关闭" aria-label="关闭"></button>
+      </div>
+
+      <!-- Tab 1: Historical Backups (Figures, Tables, Data, Manuscript) -->
+      <div id="backupPanelList" style="display:flex;flex-direction:column;gap:10px;min-height:0;flex:1;overflow:hidden;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <select id="backupPoolFilterSelect" title="按文件池类型筛选历史备份">
+              <option value="all">全部备份批次</option>
+              <option value="figure">仅看插图修改备份 (.pdf/.png/.svg/.ai)</option>
+              <option value="table">仅看三线表片段备份 (table/*.tex)</option>
+              <option value="data">仅看实验数据表备份 (.csv/.tsv/.json)</option>
+              <option value="manuscript">仅看正文文稿备份 (.tex/.cls/.sty)</option>
+              <option value="bib">仅看参考文献备份 (.bib)</option>
+              <option value="draft">仅看大纲草稿备份 (.md)</option>
+            </select>
+            <span id="backupSummaryText" style="font-size:12px;color:var(--muted);">正在读取 tmp/backups...</span>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" id="backupPruneBtn" class="mini-btn ghost" title="仅清理较早的普通「编辑器保存」备份，保留近 30 次及所有重要改图/改表/删除备份">清理旧日常备份</button>
+            <button type="button" id="backupRefreshBtn" class="mini-btn" data-icon="refresh">刷新</button>
+          </div>
+        </div>
+        <div class="backup-split-grid">
+          <div id="backupTxList" class="backup-tx-list"></div>
+          <div id="backupPreviewPane" class="backup-preview-pane">
+            <div class="empty-hint">点击左侧任意备份文件即可并排预览旧版插图缩略图或文本差异，并可单独恢复某一张图、某一张表或整批事务（恢复前会自动为当前状态再建一份安全备份）。</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: File & Data Pool Audit + Linked Code Sync -->
+      <div id="backupPanelPools" style="display:none;flex-direction:column;gap:10px;overflow-y:auto;flex:1;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span style="font-size:12px;color:var(--muted);">自动分类审计论文目录与关联代码工程的文件池、数据池、图表引用与脚本产物同步状态：</span>
+          <button type="button" id="poolAuditRefreshBtn" class="mini-btn primary" data-icon="refresh">重新体检</button>
+        </div>
+        <div id="poolAuditContent" style="display:flex;flex-direction:column;gap:10px;"></div>
+      </div>
     </div>
   </div>
 

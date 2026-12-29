@@ -128,7 +128,16 @@ try {
     "start-workbench.bat",
   ]) {
     const src = path.join(project, entry);
-    fs.cpSync(src, path.join(app, entry), {
+    const dst = path.join(app, entry);
+    if (entry === "node_modules") {
+      try {
+        fs.symlinkSync(src, dst, process.platform === "win32" ? "junction" : "dir");
+        continue;
+      } catch {
+        // Fallback to full copy if junctions/symlinks are restricted
+      }
+    }
+    fs.cpSync(src, dst, {
       recursive: true,
       filter: (f) => !fs.lstatSync(f).isSymbolicLink(),
     });

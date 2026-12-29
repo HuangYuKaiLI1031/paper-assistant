@@ -393,9 +393,11 @@ async function switchIdeationStage(nextStage) {
 }
 
 async function saveIdeationBlueprintEdits(silent = false) {
+  const topicVal = $("idBpTopicInput")?.value.trim() || "";
+  const existingTopic = ideationUiState.state?.blueprint?.researchTopic || "";
   const patch = {
-    researchTopic: $("idBpTopicInput")?.value.trim() || "",
-    selectedDirection: $("idBpTopicInput")?.value.trim() || "",
+    researchTopic: existingTopic || topicVal,
+    selectedDirection: topicVal,
     selectedTitle: $("idBpTitleInput")?.value.trim() || "",
     priorAssumption: $("idBpOldBitInput")?.value.trim() || "",
     bitFlip: $("idBpFlipInput")?.value.trim() || "",
@@ -614,7 +616,12 @@ function detectCurrentEditorSectionHint() {
   if (!ed || !ed.value) return activeFile;
   const cursor = ed.selectionStart || 0;
   const before = ed.value.slice(0, cursor);
-  const secMatches = [...before.matchAll(/\\(?:section|subsection)\*?\s*\{([^}]*)\}/g)];
+  if (/\.md$/i.test(activeFile)) {
+    const mdHeadings = [...before.matchAll(/^#{1,4}\s+(.+)$/gm)];
+    if (mdHeadings.length) return mdHeadings.at(-1)[1] + " " + activeFile;
+    return activeFile;
+  }
+  const secMatches = [...before.matchAll(/\\(?:section|subsection)\*?(?:\[[^\]]*\])?\s*\{([^\n]*)\}/g)];
   if (secMatches.length) return secMatches.at(-1)[1] + " " + activeFile;
   if (/\\begin\{abstract\}/.test(before) && !/\\end\{abstract\}/.test(before)) return "abstract";
   return activeFile;
@@ -623,7 +630,9 @@ function detectCurrentEditorSectionHint() {
 function matchLocalGuideCardId(hint) {
   const s = String(hint || "").toLowerCase();
   if (/abstract|摘要/.test(s)) return "sec-abstract";
-  if (/related|literature|background|相关|综述/.test(s)) return "sec-related-work";
+  if (/related|literature|prior\s*work|相关|综述/.test(s)) return "sec-related-work";
+  if (/intro|引言|绪论/.test(s)) return "sec-introduction";
+  if (/background|背景/.test(s)) return "sec-related-work";
   if (/method|approach|algorithm|model|方法|模型|算法/.test(s)) return "sec-methods";
   if (/result|experiment|eval|ablation|实验|结果|消融/.test(s)) return "sec-results";
   if (/discussion|conclusion|limitation|讨论|结论|局限/.test(s)) return "sec-discussion-conclusion";

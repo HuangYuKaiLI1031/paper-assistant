@@ -582,6 +582,31 @@ const COMMON_KNOWN_ABBREVS = new Set([
   "CT",
   "2D",
   "3D",
+  "SGD",
+  "ADAM",
+  "ADAMW",
+  "RELU",
+  "GELU",
+  "RMSE",
+  "PSNR",
+  "SSIM",
+  "LPIPS",
+  "DICE",
+  "BLEU",
+  "ROUGE",
+  "FLOPS",
+  "VRAM",
+  "CUDA",
+  "FP16",
+  "BF16",
+  "INT8",
+  "HTTP",
+  "HTTPS",
+  "UUID",
+  "ASCII",
+  "CMYK",
+  "TIFF",
+  "JPEG",
 ]);
 
 const EXPANSION_CONNECTORS = new Set([
@@ -1013,8 +1038,8 @@ export async function runNotationAndAcronymGuard(params: {
           acronymStats.set(acr, st);
         }
 
-        // Scan bare uppercase acronyms (including inside \caption{...}, \emph{...}, and after \cite{...})
-        const acrUses = [...readable.matchAll(/\b([A-Z][A-Z0-9]{2,6})s?\b/g)];
+        // Scan bare uppercase acronyms (including hyphenated like U-NET / T-SNE inside \caption{...}, \emph{...}, and after \cite{...})
+        const acrUses = [...readable.matchAll(/\b([A-Z][A-Z0-9]{1,5}(?:-[A-Z0-9]{1,5})?)s?\b/g)];
         for (const um of acrUses) {
           const acr = um[1];
           if (COMMON_KNOWN_ABBREVS.has(acr)) continue;
@@ -1097,15 +1122,22 @@ export async function runNotationAndAcronymGuard(params: {
           message: `英文缩写 "${acr}" 存在同名异义（全称冲突）：分别被定义为 ${desc}`,
         });
       } else {
-        const locs = st.definitions.map((d) => `${d.file}:L${d.line}`).join(", ");
-        issues.push({
-          severity: "info",
-          kind: "acronym",
-          file: st.definitions[1].file,
-          line: st.definitions[1].line,
-          symbolOrTerm: acr,
-          message: `英文缩写 "${acr}" 被重复定义了 ${st.definitions.length} 次 (${locs})`,
-        });
+        // Defining an acronym once in the Abstract and once on first Main-Body use is standard IEEE/Nature/Elsevier practice!
+        const isStandardAbstractPlusBody =
+          st.definitions.length === 2 &&
+          st.definitions[0].scope === "abstract" &&
+          st.definitions[1].scope === "body";
+        if (!isStandardAbstractPlusBody) {
+          const locs = st.definitions.map((d) => `${d.file}:L${d.line}`).join(", ");
+          issues.push({
+            severity: "info",
+            kind: "acronym",
+            file: st.definitions[1].file,
+            line: st.definitions[1].line,
+            symbolOrTerm: acr,
+            message: `英文缩写 "${acr}" 被重复定义了 ${st.definitions.length} 次 (${locs})`,
+          });
+        }
       }
       if (st.late) {
         issues.push({

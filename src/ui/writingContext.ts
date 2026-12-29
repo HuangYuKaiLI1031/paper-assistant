@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { AppError } from "../lib/files.js";
+import { existsSync, readFileSync } from "node:fs";
+import { AppError, resolveUnder } from "../lib/files.js";
 import { evaluateVenueSubmissionRules, getJournalById, loadPaperProjectConfig } from "./configManager.js";
 import { readProfiles } from "./corpusContracts.js";
 
@@ -7,6 +7,10 @@ import { readProfiles } from "./corpusContracts.js";
 // previous conversation. The limits are characters, not a provider token quote.
 const cues = [
   [/abstract|摘要/i, /摘要|开篇|首句|背景句|空白|abstract/i],
+  [
+    /related\s*work|literature|prior\s*work|相关工作|研究现状|文献综述/i,
+    /相关|综述|前人|谱系|对比|动机|缺口|空白|related|literature/i,
+  ],
   [/introduction|引言|动机|motivat/i, /引言|动机|缺口|空白|贡献|introduction/i],
   [
     /method|experiment|dataset|material|train(?:ing)?|procedure|protocol|方法|数据集|实验设置/i,
@@ -194,8 +198,30 @@ function composeGuidance(paperDir: string | undefined, review: boolean, focus: s
         const tips = selectAdvice([dp.writingGuidance], focus, full ? 90 : 65);
         if (tips) lines.push("领域写法 " + tips);
       }
+      if (/句式|模板|phrase|wording|sentence pattern/i.test(focus) && dp.phrasebank?.length) {
+        const pb = selectAdvice(
+          dp.phrasebank.map((p) => `${p.section} (${p.purpose}): ${p.pattern}`),
+          focus,
+          95,
+        );
+        if (pb) lines.push("领域句式 " + pb);
+      }
       if (review && (full || /novel|创新|重合|差异/.test(focus)) && dp.avoidCollisionNotes)
         lines.push("选题提醒 " + fit(dp.avoidCollisionNotes, 85));
+    }
+    // Bridge CLI `paper-style-distill` (.paper-assistant/STYLE_GUIDE.md) when JSON profile hasn't supplied guidance
+    if (cfg.injectJournalStyle && !guideCount) {
+      try {
+        const mdGuidePath = resolveUnder(paperDir, ".paper-assistant/STYLE_GUIDE.md", true);
+        if (existsSync(mdGuidePath)) {
+          const mdText = readFileSync(mdGuidePath, "utf8").slice(0, 6000);
+          const mdAdvice = selectAdvice([mdText], focus, review ? 130 : 88);
+          if (mdAdvice) {
+            guideCount = 1;
+            lines.push("本地风格指南参考，勿照抄结论。" + mdAdvice);
+          }
+        }
+      } catch {}
     }
   }
   const styleGuide = lines.length

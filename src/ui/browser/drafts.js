@@ -193,6 +193,9 @@ async function saveCurrentFile(silent = false) {
       state.version = data.version;
       updateDirtyState();
       persistDraft();
+      if (input.scope === "paper" && typeof flushPendingTableBindingsOnSave === "function") {
+        void flushPendingTableBindingsOnSave(input.path, content);
+      }
       if (state.isDirty) {
         setStatus("保存期间有新修改，请再次保存");
         return false;

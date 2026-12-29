@@ -6,8 +6,11 @@ async function previewGit(action, payload = {}) {
   const plan = await res.json();
   if (!res.ok) throw Error(plan.error || "版本预览失败");
   const restore = action === "restore";
+  const includeAssets = Boolean(payload.includeAssets);
   const note = restore
-    ? "仅恢复该版本的 TeX、BibTeX 和 Markdown 文稿。保留新增文件、图片和暂存区，不会删除文件。" +
+    ? (includeAssets
+        ? "同步恢复该版本的全部已跟踪论文文件（含 TeX/Bib/MD 文稿、插图、CSV 数据表与样式宏包）。保留该版本之后新建的额外文件，不会删除文件。"
+        : "仅恢复该版本的 TeX、BibTeX 和 Markdown 文稿。保留新增文件、图片和暂存区，不会删除文件。") +
       (plan.backupParent ? "\n覆盖前的备份将保存在 " + plan.backupParent : "本次无需覆盖文件。")
     : [
         "仓库 " + plan.repoRoot,
@@ -209,8 +212,10 @@ function populateGitModalUI() {
   const ov = gitState.overview;
   updateTopBarGitBadge();
 
-  // Populate legacy file selects
-  const nonDiffList = state.texFiles.filter((f) => !/paper_diff/i.test(f));
+  // Populate legacy file selects (excluding generated diff outputs)
+  const nonDiffList = state.texFiles.filter(
+    (f) => !/(?:^|\/)(?:paper_diff|[^/]+_gitdiff)(?:-\d+)?\.tex$/i.test(f),
+  );
   const texChoices = nonDiffList.length ? nonDiffList : state.texFiles;
   const fillTexSelect = (id, selectedVal) => {
     const sel = $(id);
@@ -286,11 +291,16 @@ function populateGitModalUI() {
     $("gitCommitMsgInput").placeholder =
       "第 " + nextRoundNum + " 轮修改说明（如：优化引言逻辑与公式符号）...";
   }
+  if ($("gitUnstageBtn")) {
+    $("gitUnstageBtn").hidden = !ov.hasStagedChanges;
+  }
   if (ov.isDirty) {
     $("gitDirtyFilesHint").innerHTML =
       '<span style="color:var(--warn);font-weight:600;">● 待归档改动 (' +
       ov.dirtyFiles.length +
-      " 个文件)：</span> " +
+      " 个文件" +
+      (ov.hasStagedChanges ? " · 含暂存区修改" : "") +
+      ")：</span> " +
       ov.dirtyFiles
         .slice(0, 8)
         .map((d) => "<code>[" + escapeHtml(d.status) + "] " + escapeHtml(d.path) + "</code>")
@@ -383,15 +393,16 @@ function populateGitModalUI() {
     btn.onclick = async () => {
       const rev = btn.dataset.gitRestore;
       const lbl = btn.dataset.gitLabel;
+      const includeAssets = Boolean($("gitIncludeAssetsCheck") && $("gitIncludeAssetsCheck").checked);
       if (!(await guardDraft())) return;
-      const planVersion = await previewGit("restore", { revision: rev }).catch((e) => {
+      const planVersion = await previewGit("restore", { revision: rev, includeAssets }).catch((e) => {
         showToast(e.message, "err");
       });
       if (!planVersion) return;
       const res = await fetch("/api/git/restore", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ revision: rev, planVersion }),
+        body: JSON.stringify({ revision: rev, includeAssets, planVersion }),
       });
       const data = await res.json();
       if (!res.ok || data.error) {
@@ -403,7 +414,11 @@ function populateGitModalUI() {
       await loadInfo(false);
       if (state.activeFile) await openFile(state.activeFile, state.activeScope);
       showToast(
-        "已恢复版本中的文稿 [" + lbl + "]" + (data.backupDir ? " 备份位置 " + data.backupDir : ""),
+        "已恢复版本" +
+          (includeAssets ? "全部文稿与图表数据 [" : "中的文稿 [") +
+          lbl +
+          "]" +
+          (data.backupDir ? " 备份位置 " + data.backupDir : ""),
         "ok",
         3500,
       );
@@ -465,6 +480,28 @@ $("gitRefreshBtn").onclick = async () => {
   populateGitModalUI();
   showToast("已刷新版本历史", "ok", 1400);
 };
+
+if ($("gitUnstageBtn")) {
+  $("gitUnstageBtn").onclick = async () => {
+    $("gitUnstageBtn").disabled = true;
+    try {
+      const res = await fetch("/api/git/unstage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw Error(data.error || "重置暂存区失败");
+      setGitOverview(data.overview);
+      populateGitModalUI();
+      showToast("已重置 Git 暂存区锁定（工作区所有磁盘修改均已完整保留）", "ok", 2600);
+    } catch (err) {
+      showToast(String(err.message || err), "err", 4000);
+    } finally {
+      $("gitUnstageBtn").disabled = false;
+    }
+  };
+}
 
 $("gitCommitSaveBtn").onclick = async () => {
   const btn = $("gitCommitSaveBtn");

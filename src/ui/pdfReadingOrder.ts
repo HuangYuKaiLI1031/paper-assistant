@@ -425,7 +425,15 @@ function startsParagraph(prev: Line, row: Line, pageBreak: boolean) {
   const ended = endsSentence(previous, first);
   if (pageBreak || prev.column !== row.column) {
     if (ended || row.h > prev.h * 1.25 || prev.h > row.h * 1.25) return true;
-    return !/^(?:\p{Ll}|\p{Script=Han}|[([])/u.test(first) && !/[–,\-]$/.test(previous);
+    if (/[–,\-\u2010\u2011\u00ad]$/.test(previous)) return false;
+    // Mid-sentence wrapped prose line continuing onto a capitalized proper noun (e.g. ImageNet, ResNet-50, Fig. 2)
+    const midSentenceConnector =
+      /^(?:the|a|an|in|on|at|by|for|with|from|to|of|into|onto|across|under|over|between|among|through|via|using|than|as|and|or|nor|but|vs|versus)$/i.test(
+        previous,
+      );
+    const fullWrappedProse = prev.words.length >= 5 || prev.right - prev.x >= em * 15;
+    if (midSentenceConnector || fullWrappedProse) return false;
+    return !/^(?:\p{Ll}|\p{Script=Han}|[([])/u.test(first);
   }
   if (row.y - prev.y - prev.h > em * 0.82) return true;
   if (
@@ -449,7 +457,9 @@ function startsParagraph(prev: Line, row: Line, pageBreak: boolean) {
   if (ended && (row.block !== prev.block || row.x - prev.x > em * 0.72)) return true;
   return (
     row.block !== prev.block &&
-    (row.h > prev.h * 1.2 || prev.h > row.h * 1.2 || (prev.words.length < 4 && !/[,-]$/.test(previous)))
+    (row.h > prev.h * 1.2 ||
+      prev.h > row.h * 1.2 ||
+      (prev.words.length < 4 && !/[,-\u2010\u2011]$/.test(previous)))
   );
 }
 
@@ -461,11 +471,16 @@ function joinType(
 ): PdfWordBox["join"] {
   const t = w.t,
     s = next.t;
-  if (!inLine && /\p{L}[-‐\u00ad]$/u.test(t) && /^\p{Ll}/u.test(s)) {
-    const compound = (t + s).toLowerCase().replace(/[^\p{L}‐-]+/gu, "");
-    return !t.endsWith("\u00ad") && (compounds.has(compound) || /-\p{L}+-/u.test(compound))
-      ? "tight"
-      : "dehyphenate";
+  if (!inLine && /[\p{L}\p{N}][-‐\u2010\u2011\u00ad]$/u.test(t)) {
+    if (/^\p{Ll}/u.test(s)) {
+      const compound = (t + s).toLowerCase().replace(/[^\p{L}‐\u2010\u2011-]+/gu, "");
+      return !t.endsWith("\u00ad") && (compounds.has(compound) || /-\p{L}+-/u.test(compound))
+        ? "tight"
+        : "dehyphenate";
+    }
+    if (/^[\p{Lu}\p{N}]/u.test(s) && !t.endsWith("\u00ad")) {
+      return "tight";
+    }
   }
   if (/^[，。！？、：；,.!?;:)\]}”’]/.test(s) || /[({\[“‘]$/.test(t)) return "tight";
   if (/\p{Script=Han}$/u.test(t) && /^\p{Script=Han}/u.test(s)) return "tight";
