@@ -869,6 +869,26 @@ try:
             )
             p.unroute("**/api/tasks/detail?id=r1-ux-task")
             p.unroute("**/api/ai/full-review")
+            # Verify human-modification floating bar supports free drag-to-move, minimize to compact badge, and restore
+            w_before = p.locator("#batchAnnotWidget").bounding_box()
+            grip_box = p.locator("#batchDragHandle").bounding_box()
+            p.mouse.move(grip_box["x"] + grip_box["width"] / 2, grip_box["y"] + grip_box["height"] / 2)
+            p.mouse.down()
+            p.mouse.move(grip_box["x"] - 140, grip_box["y"] - 90, steps=5)
+            p.mouse.up()
+            w_after = p.locator("#batchAnnotWidget").bounding_box()
+            batch_dragged_ok = abs(w_after["x"] - w_before["x"]) > 80 and abs(w_after["y"] - w_before["y"]) > 50
+            p.locator("#batchMinimizeBtn").click()
+            batch_min_ok = (
+                p.locator("#batchMiniBadge").is_visible()
+                and not p.locator("#batchAnnotPill").is_visible()
+            )
+            p.locator("#batchMiniBadge").click()
+            batch_restored_ok = (
+                p.locator("#batchAnnotPill").is_visible()
+                and not p.locator("#batchMiniBadge").is_visible()
+            )
+            assert batch_dragged_ok and batch_min_ok and batch_restored_ok, "Batch floating bar drag/minimize/restore failed"
             p.locator("#batchToggleDrawerBtn").click()
             p.locator("#batchClearAllBtn").click()
             p.locator("#aiTabReview").click()

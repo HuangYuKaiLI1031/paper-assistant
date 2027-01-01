@@ -2770,10 +2770,21 @@ html[data-theme="dark"] .chip-btn:hover {
   display: none;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  max-width: 92vw;
+  max-width: 94vw;
+}
+.batch-annot-widget.has-custom-pos {
+  bottom: auto;
+  transform: none;
+}
+.batch-annot-widget.is-dragging,
+.batch-annot-widget.is-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
 }
 .batch-annot-drawer {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
   width: 540px;
   max-width: 92vw;
   max-height: 290px;
@@ -2792,6 +2803,16 @@ html[data-theme="dark"] .chip-btn:hover {
 .batch-annot-drawer.open {
   display: flex;
 }
+.batch-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 13px;
+  cursor: grab;
+  user-select: none;
+}
 .batch-annot-row {
   background: var(--panel);
   border: 1px solid var(--border);
@@ -2805,14 +2826,70 @@ html[data-theme="dark"] .chip-btn:hover {
 .batch-annot-pill {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 12px;
+  gap: 7px;
+  padding: 7px 10px 7px 11px;
   background: var(--glass);
   backdrop-filter: blur(16px);
   border: 1px solid var(--accent-border);
   border-radius: 999px;
   box-shadow: var(--shadow-md);
   animation: popSpring 0.2s var(--ease-spring);
+  cursor: grab;
+  user-select: none;
+}
+.batch-drag-handle,
+.batch-drag-dots {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -1.5px;
+  line-height: 1;
+  padding: 2px 3px 2px 1px;
+  opacity: 0.72;
+  cursor: grab;
+  flex-shrink: 0;
+}
+.batch-annot-pill:hover .batch-drag-handle,
+.batch-mini-badge:hover .batch-drag-dots {
+  opacity: 1;
+  color: var(--accent);
+}
+.batch-min-btn {
+  padding: 3px 8px !important;
+  min-width: 26px;
+  height: 26px;
+  border-radius: 999px !important;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1;
+}
+.batch-mini-badge {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px 6px 10px;
+  background: var(--glass);
+  backdrop-filter: blur(16px);
+  border: 1.5px solid rgba(234, 179, 8, 0.72);
+  border-radius: 999px;
+  box-shadow: var(--shadow-md);
+  color: var(--text);
+  font-weight: 700;
+  font-size: calc(var(--ui-font) - 0.5px);
+  cursor: grab;
+  user-select: none;
+  white-space: nowrap;
+  animation: popSpring 0.18s var(--ease-spring);
+}
+.batch-mini-badge:hover {
+  border-color: var(--accent);
+  box-shadow: var(--shadow-lg);
+}
+.batch-annot-widget.is-minimized .batch-annot-pill {
+  display: none;
+}
+.batch-annot-widget.is-minimized .batch-mini-badge {
+  display: inline-flex;
 }
 
 /* Collapsible Multi-Level Hierarchical Folder Tree */

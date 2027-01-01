@@ -253,21 +253,150 @@ function annotationPageLabel(ann) {
   return "P" + ann.page + (Number.isInteger(last) && last > ann.page ? "–" + last : "");
 }
 
+const BATCH_WIDGET_POS_KEY = "pa.batchAnnotPos.v1";
+const batchWidgetUi = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(BATCH_WIDGET_POS_KEY) || "null");
+    if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
+      return { x: saved.x, y: saved.y, minimized: false, lastCount: 0 };
+    }
+  } catch {}
+  return { x: null, y: null, minimized: false, lastCount: 0 };
+})();
+
+function saveBatchWidgetPos() {
+  try {
+    if (Number.isFinite(batchWidgetUi.x) && Number.isFinite(batchWidgetUi.y)) {
+      localStorage.setItem(
+        BATCH_WIDGET_POS_KEY,
+        JSON.stringify({ x: Math.round(batchWidgetUi.x), y: Math.round(batchWidgetUi.y) }),
+      );
+    } else {
+      localStorage.removeItem(BATCH_WIDGET_POS_KEY);
+    }
+  } catch {}
+}
+
+function syncBatchToggleBtnLabel() {
+  const drawer = $("batchAnnotDrawer");
+  const btn = $("batchToggleDrawerBtn");
+  if (!drawer || !btn) return;
+  const isOpen = drawer.classList.contains("open");
+  const opensDown = drawer.dataset.dir === "down";
+  const arrow = isOpen ? (opensDown ? "▴" : "▾") : opensDown ? "▾" : "▴";
+  btn.textContent = "查看 / 编辑 " + arrow;
+}
+
+function syncBatchDrawerPlacement() {
+  const widget = $("batchAnnotWidget");
+  const drawer = $("batchAnnotDrawer");
+  if (!widget || !drawer || widget.style.display === "none") return;
+  const wRect = widget.getBoundingClientRect();
+  if (!wRect.width && !wRect.height) return;
+
+  const spaceAbove = wRect.top - 12;
+  const spaceBelow = window.innerHeight - wRect.bottom - 12;
+  const openDown = spaceAbove < 260 && spaceBelow > spaceAbove;
+  drawer.dataset.dir = openDown ? "down" : "up";
+  if (openDown) {
+    drawer.style.top = "calc(100% + 8px)";
+    drawer.style.bottom = "auto";
+  } else {
+    drawer.style.bottom = "calc(100% + 8px)";
+    drawer.style.top = "auto";
+  }
+
+  const drawerW = Math.min(540, Math.round(window.innerWidth * 0.92));
+  let relLeft = Math.round((wRect.width - drawerW) / 2);
+  const absLeft = wRect.left + relLeft;
+  if (absLeft < 8) relLeft += 8 - absLeft;
+  else if (absLeft + drawerW > window.innerWidth - 8) {
+    relLeft -= absLeft + drawerW - (window.innerWidth - 8);
+  }
+  drawer.style.left = Math.round(relLeft) + "px";
+  syncBatchToggleBtnLabel();
+}
+
+function applyBatchWidgetPosition() {
+  const widget = $("batchAnnotWidget");
+  if (!widget) return;
+  if (!Number.isFinite(batchWidgetUi.x) || !Number.isFinite(batchWidgetUi.y)) {
+    widget.classList.remove("has-custom-pos");
+    widget.style.left = "";
+    widget.style.top = "";
+    syncBatchDrawerPlacement();
+    return;
+  }
+  widget.classList.add("has-custom-pos");
+  const rect = widget.getBoundingClientRect();
+  const w = rect.width || 160;
+  const h = rect.height || 40;
+  const clampedX = Math.max(8, Math.min(Math.max(8, window.innerWidth - w - 8), batchWidgetUi.x));
+  const clampedY = Math.max(8, Math.min(Math.max(8, window.innerHeight - h - 8), batchWidgetUi.y));
+  batchWidgetUi.x = Math.round(clampedX);
+  batchWidgetUi.y = Math.round(clampedY);
+  widget.style.left = batchWidgetUi.x + "px";
+  widget.style.top = batchWidgetUi.y + "px";
+  syncBatchDrawerPlacement();
+}
+
+function setBatchAnnotMinimized(minimized) {
+  const widget = $("batchAnnotWidget");
+  const drawer = $("batchAnnotDrawer");
+  if (!widget) return;
+  const prevRect = widget.style.display !== "none" ? widget.getBoundingClientRect() : null;
+  const hasCustom = Number.isFinite(batchWidgetUi.x) && Number.isFinite(batchWidgetUi.y);
+  const wasRightHalf = prevRect ? prevRect.left + prevRect.width / 2 > window.innerWidth * 0.55 : false;
+
+  batchWidgetUi.minimized = Boolean(minimized);
+  widget.classList.toggle("is-minimized", batchWidgetUi.minimized);
+  if (batchWidgetUi.minimized && drawer) {
+    drawer.classList.remove("open");
+  }
+  if (hasCustom && prevRect && prevRect.width > 0) {
+    const nextRect = widget.getBoundingClientRect();
+    if (wasRightHalf && nextRect.width > 0) {
+      batchWidgetUi.x = Math.round(prevRect.right - nextRect.width);
+    }
+  }
+  applyBatchWidgetPosition();
+}
+
+function openBatchAnnotationDrawer(focusAnnId) {
+  const drawer = $("batchAnnotDrawer");
+  if (!drawer) return;
+  if (batchWidgetUi.minimized) setBatchAnnotMinimized(false);
+  drawer.classList.add("open");
+  syncBatchDrawerPlacement();
+  if (focusAnnId) {
+    $("batchAnnotList")
+      ?.querySelector('[data-edit-ann="' + CSS.escape(focusAnnId) + '"]')
+      ?.focus();
+  }
+}
+
 function renderBatchAnnotationBasket() {
   const widget = $("batchAnnotWidget");
   if (!widget) return;
   const count = stagedAnnotations.length;
   if (count === 0) {
     widget.style.display = "none";
+    widget.classList.remove("is-minimized");
+    batchWidgetUi.minimized = false;
+    batchWidgetUi.lastCount = 0;
     $("batchAnnotDrawer").classList.remove("open");
     $("batchAnnotList").replaceChildren();
     return;
   }
   widget.style.display = "flex";
+  widget.classList.toggle("is-minimized", batchWidgetUi.minimized);
   $("batchPillCount").textContent = "🟨 真人修改意见 (" + count + " 处)";
-  $("batchGenerateAllBtn").textContent = "✦ 统一生成修改建议 (" + count + ") →";
+  if ($("batchMiniCount")) $("batchMiniCount").textContent = "🟨 " + count + " 处";
+  $("batchGenerateAllBtn").textContent = "统一生成修改建议 (" + count + ") →";
   $("batchDrawerTitle").textContent =
     "已暂存的真人修改意见（共 " + count + " 处 · 黄色高亮 · 攒齐后统一生成）";
+  batchWidgetUi.lastCount = count;
+  applyBatchWidgetPosition();
 
   const listBox = $("batchAnnotList");
   listBox.innerHTML = stagedAnnotations
@@ -331,11 +460,21 @@ function renderBatchAnnotationBasket() {
 }
 
 $("batchToggleDrawerBtn").onclick = () => {
-  $("batchAnnotDrawer").classList.toggle("open");
+  const drawer = $("batchAnnotDrawer");
+  const nextOpen = !drawer.classList.contains("open");
+  drawer.classList.toggle("open", nextOpen);
+  syncBatchDrawerPlacement();
 };
 $("batchDrawerCloseBtn").onclick = () => {
   $("batchAnnotDrawer").classList.remove("open");
+  syncBatchToggleBtnLabel();
 };
+if ($("batchMinimizeBtn")) {
+  $("batchMinimizeBtn").onclick = (e) => {
+    e.stopPropagation();
+    setBatchAnnotMinimized(true);
+  };
+}
 $("batchClearAllBtn").onclick = () => {
   stagedAnnotations = [];
   renderBatchAnnotationBasket();
@@ -343,6 +482,113 @@ $("batchClearAllBtn").onclick = () => {
   scheduleSnapshotSave();
   showToast("已清空待改批注篮", "ok", 1600);
 };
+
+// Free drag-to-move, double-click reset to bottom-center, and minimized badge click-vs-drag
+(() => {
+  const widget = $("batchAnnotWidget");
+  const miniBadge = $("batchMiniBadge");
+  if (!widget) return;
+
+  let dragState = null;
+  let suppressMiniClick = false;
+
+  const resetToDefaultPos = () => {
+    batchWidgetUi.x = null;
+    batchWidgetUi.y = null;
+    saveBatchWidgetPos();
+    applyBatchWidgetPosition();
+  };
+
+  $("batchDragHandle")?.addEventListener("dblclick", (e) => {
+    e.stopPropagation();
+    resetToDefaultPos();
+  });
+  $("batchPillCount")?.addEventListener("dblclick", (e) => {
+    e.stopPropagation();
+    resetToDefaultPos();
+  });
+
+  widget.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    const onMini = Boolean(e.target.closest("#batchMiniBadge"));
+    const onPill = Boolean(e.target.closest("#batchAnnotPill"));
+    const onDrawerHdr = Boolean(e.target.closest("#batchDrawerHeader"));
+    if (!onMini && !onPill && !onDrawerHdr) return;
+    if (!onMini && e.target.closest("button, input, textarea, select, a")) return;
+
+    const rect = widget.getBoundingClientRect();
+    dragState = {
+      pointerId: e.pointerId,
+      targetEl: onMini ? miniBadge : widget,
+      onMini,
+      moved: false,
+      startX: e.clientX,
+      startY: e.clientY,
+      origL: rect.left,
+      origT: rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
+    dragState.targetEl.setPointerCapture(e.pointerId);
+    if (!onMini) e.preventDefault();
+  });
+
+  window.addEventListener("pointermove", (e) => {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    const dx = e.clientX - dragState.startX;
+    const dy = e.clientY - dragState.startY;
+    if (!dragState.moved && Math.hypot(dx, dy) < 5) return;
+    dragState.moved = true;
+    widget.classList.add("is-dragging", "has-custom-pos");
+
+    const maxL = Math.max(8, window.innerWidth - dragState.width - 8);
+    const maxT = Math.max(8, window.innerHeight - dragState.height - 8);
+    batchWidgetUi.x = Math.round(Math.max(8, Math.min(maxL, dragState.origL + dx)));
+    batchWidgetUi.y = Math.round(Math.max(8, Math.min(maxT, dragState.origT + dy)));
+    widget.style.left = batchWidgetUi.x + "px";
+    widget.style.top = batchWidgetUi.y + "px";
+    syncBatchDrawerPlacement();
+  });
+
+  const endDrag = (e) => {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    try {
+      if (dragState.targetEl.hasPointerCapture(e.pointerId)) {
+        dragState.targetEl.releasePointerCapture(e.pointerId);
+      }
+    } catch {}
+    const wasMoved = dragState.moved;
+    const wasOnMini = dragState.onMini;
+    dragState = null;
+    widget.classList.remove("is-dragging");
+    if (wasMoved) {
+      saveBatchWidgetPos();
+      if (wasOnMini) {
+        suppressMiniClick = true;
+        setTimeout(() => {
+          suppressMiniClick = false;
+        }, 80);
+      }
+    }
+  };
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
+
+  if (miniBadge) {
+    miniBadge.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (suppressMiniClick) {
+        suppressMiniClick = false;
+        return;
+      }
+      setBatchAnnotMinimized(false);
+    });
+  }
+
+  window.addEventListener("resize", () => {
+    if (widget.style.display !== "none") applyBatchWidgetPosition();
+  });
+})();
 
 async function triggerBatchAnnotationGenerate() {
   const originalReview = fullReviewState;

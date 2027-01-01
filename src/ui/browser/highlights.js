@@ -555,10 +555,7 @@ function paintAnnotationPages(
       badge.dataset.annId = id;
       badge.onclick = (ev) => {
         ev.stopPropagation();
-        $("batchAnnotDrawer").classList.add("open");
-        $("batchAnnotList")
-          .querySelector('[data-edit-ann="' + CSS.escape(id) + '"]')
-          ?.focus();
+        openBatchAnnotationDrawer(id);
       };
     } else if (reviewIdx >= 0) {
       badge.dataset.reviewIdx = String(reviewIdx);
